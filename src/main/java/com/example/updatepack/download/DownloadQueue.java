@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 
 import com.example.updatepack.client.ui.ModUpdateItem;
 import com.example.updatepack.client.ui.UpdateStatus;
+import com.example.updatepack.network.GitHubMirror;
 import com.example.updatepack.network.ManifestMod;
 import com.example.updatepack.plan.PlanEntry;
 import com.example.updatepack.plan.UpdatePlanStore;
@@ -43,6 +44,8 @@ public final class DownloadQueue {
     public static final int MAX_CONCURRENT_DOWNLOADS = 3;
 
     private final ExecutorService pool;
+    /** Where release assets are fetched from; switched by the mirror probe on the update screen. */
+    private volatile GitHubMirror mirror = GitHubMirror.DIRECT;
     private final Executor callbackExecutor;
     private final AtomicBoolean batchRunning = new AtomicBoolean(false);
     private final AtomicInteger downloadThreadIds = new AtomicInteger();
@@ -101,6 +104,11 @@ public final class DownloadQueue {
         return this.enqueue(List.of(item), staging, plan, onDone);
     }
 
+    /** Chooses the source used for the next transfers. */
+    public void setMirror(GitHubMirror mirror) {
+        this.mirror = mirror == null ? GitHubMirror.DIRECT : mirror;
+    }
+
     public boolean isBatchRunning() {
         return this.batchRunning.get();
     }
@@ -145,7 +153,7 @@ public final class DownloadQueue {
         ManifestMod mod = new ManifestMod(item.fileName(), item.remoteVersion(), item.downloadUrl(),
                 item.sha256(), item.modId());
         try {
-            staging.downloadToStaging(mod);
+            staging.downloadToStaging(mod, this.mirror);
             plan.appendEntry(new PlanEntry(mod.fileName(), mod.fileName()));
             LOGGER.info("Staged {}", mod.fileName());
             return item.withStatus(UpdateStatus.PENDING_RESTART, null);

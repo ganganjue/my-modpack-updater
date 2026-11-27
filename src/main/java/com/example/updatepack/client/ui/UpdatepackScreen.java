@@ -12,8 +12,10 @@ import com.example.updatepack.Updatepack;
 import com.example.updatepack.download.DownloadQueue;
 import com.example.updatepack.download.StagingManager;
 import com.example.updatepack.network.GitHubClient;
+import com.example.updatepack.network.GitHubMirror;
 import com.example.updatepack.network.Manifest;
 import com.example.updatepack.network.ManifestMod;
+import com.example.updatepack.network.MirrorProbe;
 import com.example.updatepack.plan.UpdatePlanStore;
 import com.example.updatepack.util.LocalModsScanner;
 import com.example.updatepack.util.VersionUtil;
@@ -53,6 +55,8 @@ public class UpdatepackScreen extends Screen {
     private static final Component SUMMARY_PARTIAL_FAILED = Component.translatable("gui.updatepack.summary.partial_failed");
     private static final Component BUTTON_UPDATE_ALL = Component.translatable("gui.updatepack.button.update_all");
     private static final Component BUTTON_RECHECK = Component.translatable("gui.updatepack.button.recheck");
+    private static final Component BUTTON_PROBE = Component.translatable("gui.updatepack.button.probe");
+    private static final Component MIRROR_PROBING = Component.translatable("gui.updatepack.mirror.probing");
 
     private static final int TITLE_Y = 18;
     private static final int SUMMARY_Y = 34;
@@ -77,10 +81,19 @@ public class UpdatepackScreen extends Screen {
     private Component stateSummary = CHECKING;
     private boolean manifestRequested;
     private boolean fetchFailed;
+    /** First release asset URL, used as the speed probe target. */
+    @Nullable
+    private String probeTargetUrl;
+    private GitHubMirror selectedMirror = GitHubMirror.DIRECT;
+    @Nullable
+    private MirrorProbe.Result selectedResult;
+    private boolean probing;
     @Nullable
     private ModList modList;
     @Nullable
     private Button primaryButton;
+    @Nullable
+    private Button probeButton;
 
     public UpdatepackScreen() {
         super(TITLE);
@@ -103,6 +116,9 @@ public class UpdatepackScreen extends Screen {
                         button -> this.onClose())
                 .bounds(this.width / 2 + 4, footerY, 120, BUTTON_HEIGHT)
                 .build());
+        this.probeButton = this.addRenderableWidget(Button.builder(BUTTON_PROBE, button -> this.probeMirrors())
+                .bounds(8, footerY, 56, BUTTON_HEIGHT)
+                .build());
 
         this.rebuild();
         this.refreshPrimaryButton();
@@ -114,6 +130,23 @@ public class UpdatepackScreen extends Screen {
         super.render(graphics, mouseX, mouseY, partialTick);
         graphics.drawCenteredString(this.font, this.title, this.width / 2, TITLE_Y, TEXT_COLOR);
         graphics.drawCenteredString(this.font, this.stateSummary, this.width / 2, SUMMARY_Y, SUBTLE_TEXT_COLOR);
+        this.renderSourceLine(graphics);
+    }
+
+    /** Shows which GitHub source the next download will use. */
+    private void renderSourceLine(GuiGraphics graphics) {
+        Component line;
+        if (this.probing) {
+            line = MIRROR_PROBING;
+        } else {
+            String millis = this.selectedResult == null ? "-" : String.valueOf(this.selectedResult.millis());
+            line = Component.translatable("gui.updatepack.mirror.selected", this.selectedMirror.label(), millis);
+        }
+        int left = 72;
+        int right = this.primaryButton == null ? this.width - 8 : this.primaryButton.getX() - 12;
+        int maxWidth = Math.max(20, right - left);
+        graphics.drawString(this.font, this.font.plainSubstrByWidth(line.getString(), maxWidth),
+                left, this.height - 22, SUBTLE_TEXT_COLOR, false);
     }
 
     @Override
@@ -176,6 +209,7 @@ public class UpdatepackScreen extends Screen {
                 return LocalModsScanner.Index.EMPTY;
             }
         }).thenAcceptAsync(localMods -> {
+            this.probeTargetUrl = firstDownloadUrl(manifest);
             this.items.clear();
             for (ModUpdateItem item : this.toItems(manifest, localMods)) {
                 this.items.put(item.fileName(), item);
@@ -184,7 +218,19 @@ public class UpdatepackScreen extends Screen {
             this.stateSummary = CHECKED;
             this.rebuild();
             this.refreshPrimaryButton();
+            this.probeMirrors();
         }, Minecraft.getInstance());
+    }
+
+    /** First usable asset URL, used as the mirror speed probe target. */
+    @Nullable
+    private static String firstDownloadUrl(Manifest manifest) {
+        for (ManifestMod mod : manifest.mods()) {
+            if (mod.downloadUrl() != null && !mod.downloadUrl().isBlank()) {
+                return mod.downloadUrl();
+            }
+        }
+        return null;
     }
 
     /** Replaces the list content from {@link #items}; safe to call repeatedly. */
@@ -204,8 +250,17 @@ public class UpdatepackScreen extends Screen {
         List<ModUpdateItem> result = new ArrayList<>(manifest.mods().size());
         for (ManifestMod mod : manifest.mods()) {
             String localVersion = localMods.versionOf(mod.modId(), mod.fileName());
-            boolean upToDate = !LocalModsScanner.UNKNOWN_VERSION.equals(localVersion)
-                    && VersionUtil.isAtLeast(localVersion, mod.remoteVersion());
+            UpdateStatus status;
+            if (localMods.isNonModJar(mod.fileName())) {
+                // A jar without mod metadata lives in mods/ but is not a mod (the early service
+                // jar). Offering it as an update target would stage a file nothing can apply.
+                status = UpdateStatus.NON_MOD;
+            } else if (!LocalModsScanner.UNKNOWN_VERSION.equals(localVersion)
+                    && VersionUtil.isAtLeast(localVersion, mod.remoteVersion())) {
+                status = UpdateStatus.UP_TO_DATE;
+            } else {
+                status = UpdateStatus.UPDATABLE;
+            }
             result.add(new ModUpdateItem(
                     mod.fileName(),
                     mod.modId(),
@@ -213,7 +268,7 @@ public class UpdatepackScreen extends Screen {
                     mod.remoteVersion(),
                     mod.downloadUrl(),
                     mod.sha256(),
-                    upToDate ? UpdateStatus.UP_TO_DATE : UpdateStatus.UPDATABLE,
+                    status,
                     null));
         }
         return List.copyOf(result);
@@ -268,6 +323,34 @@ public class UpdatepackScreen extends Screen {
                 .thenAcceptAsync(ignored -> this.refreshPrimaryButton(), Minecraft.getInstance());
     }
 
+    /**
+     * Measures every GitHub source (direct + mirrors) and keeps the fastest for downloads.
+     *
+     * <p>Runs entirely off the client thread; the result is applied back on it. When nothing
+     * answers, downloads stay on the direct connection.</p>
+     */
+    private void probeMirrors() {
+        String target = this.probeTargetUrl;
+        if (target == null || target.isBlank() || this.probing) {
+            return;
+        }
+        this.probing = true;
+        MirrorProbe.probeAll(GitHubMirror.DEFAULTS, target).thenAcceptAsync(results -> {
+            this.probing = false;
+            MirrorProbe.Result best = MirrorProbe.fastest(results);
+            if (best == null) {
+                this.selectedMirror = GitHubMirror.DIRECT;
+                this.selectedResult = null;
+                Updatepack.LOGGER.warn("No GitHub source answered the speed probe; staying on the direct connection");
+            } else {
+                this.selectedMirror = best.mirror();
+                this.selectedResult = best;
+                Updatepack.LOGGER.info("Fastest GitHub source: {} ({} ms)", best.mirror().label(), best.millis());
+            }
+            this.downloadQueue.setMirror(this.selectedMirror);
+        }, Minecraft.getInstance());
+    }
+
     /** Stores the new state, refreshes the visible row, the summary and the footer button. */
     private void putItem(ModUpdateItem item) {
         this.items.put(item.fileName(), item);
@@ -285,11 +368,13 @@ public class UpdatepackScreen extends Screen {
         boolean downloading = false;
         boolean failed = false;
         boolean updatable = false;
+        boolean pendingRestart = false;
         for (ModUpdateItem item : this.items.values()) {
             switch (item.status()) {
                 case DOWNLOADING -> downloading = true;
                 case FAILED -> failed = true;
                 case UPDATABLE -> updatable = true;
+                case PENDING_RESTART -> pendingRestart = true;
                 default -> {
                 }
             }
@@ -299,7 +384,7 @@ public class UpdatepackScreen extends Screen {
             this.stateSummary = SUMMARY_DOWNLOADING;
         } else if (failed) {
             this.stateSummary = SUMMARY_PARTIAL_FAILED;
-        } else if (!updatable) {
+        } else if (pendingRestart && !updatable) {
             this.stateSummary = SUMMARY_ALL_PENDING;
         } else {
             this.stateSummary = CHECKED;

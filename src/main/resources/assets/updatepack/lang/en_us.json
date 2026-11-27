@@ -15,5 +15,9 @@
   "gui.updatepack.hint.pending": "Restart the game to apply",
   "gui.updatepack.summary.downloading": "Downloading updates...",
   "gui.updatepack.summary.all_pending": "All updates downloaded. Restart the game to apply them.",
-  "gui.updatepack.summary.partial_failed": "Some downloads failed. Retry the failed rows; downloaded updates apply after a restart."
+  "gui.updatepack.summary.partial_failed": "Some downloads failed. Retry the failed rows; downloaded updates apply after a restart.",
+  "gui.updatepack.button.not_a_mod": "Not a mod",
+  "gui.updatepack.button.probe": "Test speed",
+  "gui.updatepack.mirror.probing": "Testing sources...",
+  "gui.updatepack.mirror.selected": "Source: %s · %s ms"
 }

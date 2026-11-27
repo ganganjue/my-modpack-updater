@@ -80,6 +80,9 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
     static void applyPendingUpdate(Path gameDir) {
         Path planFile = gameDir.resolve(PLAN_FILE);
         if (!Files.isRegularFile(planFile)) {
+            // One line per launch: the only way for a player to confirm the SPI jar is installed
+            // and running, since a silent early service looks exactly like a missing one.
+            LOGGER.info("{} early service active in {}, no pending update plan", TAG, gameDir);
             return;
         }
 

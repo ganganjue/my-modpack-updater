@@ -19,7 +19,9 @@ import java.util.HexFormat;
 
 import org.slf4j.Logger;
 
+import com.example.updatepack.network.GitHubMirror;
 import com.example.updatepack.network.ManifestMod;
+import com.example.updatepack.util.LocalModsScanner;
 import com.mojang.logging.LogUtils;
 
 import net.neoforged.fml.loading.FMLPaths;
@@ -64,6 +66,16 @@ public final class StagingManager {
      *                     unusable file name. The temporary file is always removed on failure.
      */
     public Path downloadToStaging(ManifestMod mod) throws IOException {
+        return this.downloadToStaging(mod, GitHubMirror.DIRECT);
+    }
+
+    /**
+     * Downloads through {@code mirror} instead of hitting github.com directly.
+     *
+     * <p>The mirror only changes where the bytes come from; the SHA-256 check below still runs, so a
+     * mirror that serves tampered content fails the update instead of installing it.</p>
+     */
+    public Path downloadToStaging(ManifestMod mod, GitHubMirror mirror) throws IOException {
         String fileName = requireSafeFileName(mod.fileName());
         String expectedHash = mod.sha256();
         if (expectedHash == null || expectedHash.isBlank()) {
@@ -73,6 +85,7 @@ public final class StagingManager {
         if (url == null || url.isBlank()) {
             throw new IOException("Manifest entry for " + fileName + " has no download url");
         }
+        url = mirror.apply(url);
 
         Path staging = this.getStagingDir();
         Files.createDirectories(staging);
@@ -87,6 +100,12 @@ public final class StagingManager {
             if (!actualHash.equalsIgnoreCase(expectedHash.trim())) {
                 throw new IOException("SHA-256 mismatch for " + fileName
                         + ": expected " + expectedHash + " but got " + actualHash);
+            }
+
+            if (!LocalModsScanner.isModJar(temp)) {
+                // Service jars and other non-mod files must never be staged: the updater only
+                // manages mods, and replacing a service jar with itself can never be applied.
+                throw new IOException("Downloaded jar is not a mod (no META-INF/neoforge.mods.toml): " + fileName);
             }
 
             moveIntoPlace(temp, target);

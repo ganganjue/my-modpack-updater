@@ -9,9 +9,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
@@ -45,11 +47,18 @@ public final class LocalModsScanner {
     /**
      * Lookup tables produced by a scan.
      *
-     * @param byModId    mod id to installed version, from the jar metadata
-     * @param byFileName jar file name to installed version, used when the manifest has no mod id
+     * @param byModId     mod id to installed version, from the jar metadata
+     * @param byFileName  jar file name to installed version, used when the manifest has no mod id
+     * @param nonModFiles jars that carry no readable mod metadata, e.g. the early service jar; they
+     *                    must never be offered as an update target
      */
-    public record Index(Map<String, String> byModId, Map<String, String> byFileName) {
-        public static final Index EMPTY = new Index(Map.of(), Map.of());
+    public record Index(Map<String, String> byModId, Map<String, String> byFileName, Set<String> nonModFiles) {
+        public static final Index EMPTY = new Index(Map.of(), Map.of(), Set.of());
+
+        /** @return {@code true} when the jar exists in {@code mods/} but is not a mod. */
+        public boolean isNonModJar(String fileName) {
+            return this.nonModFiles.contains(fileName);
+        }
 
         /**
          * Resolves the installed version, preferring the mod id and falling back to the file name.
@@ -93,6 +102,7 @@ public final class LocalModsScanner {
 
         Map<String, String> byModId = new HashMap<>();
         Map<String, String> byFileName = new LinkedHashMap<>();
+        Set<String> nonModFiles = new LinkedHashSet<>();
         for (Path jarFile : jarFiles) {
             String fileName = jarFile.getFileName().toString();
             try {
@@ -100,13 +110,33 @@ public final class LocalModsScanner {
                 metadata.byModId().forEach(byModId::putIfAbsent);
                 if (metadata.primaryVersion() != null) {
                     byFileName.put(fileName, metadata.primaryVersion());
+                } else {
+                    // Jar without usable mod metadata: the early service jar or something broken.
+                    nonModFiles.add(fileName);
                 }
             } catch (IOException | RuntimeException e) {
                 // A broken or exotic jar must not break the whole screen.
                 LOGGER.warn("Could not read mod metadata from {}; its version stays unknown", fileName, e);
             }
         }
-        return new Index(Map.copyOf(byModId), Map.copyOf(byFileName));
+        return new Index(Map.copyOf(byModId), Map.copyOf(byFileName), Set.copyOf(nonModFiles));
+    }
+
+    /**
+     * Checks that a jar really is a mod, by looking for its metadata file.
+     *
+     * <p>Used after a download to refuse service jars and other non-mod files before they are
+     * staged.</p>
+     */
+    public static boolean isModJar(Path jarFile) throws IOException {
+        try (JarFile jar = new JarFile(jarFile.toFile())) {
+            for (String candidate : METADATA_ENTRIES) {
+                if (jar.getJarEntry(candidate) != null) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     private static JarMods readJar(Path jarFile) throws IOException {
