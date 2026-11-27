@@ -40,8 +40,8 @@ public class UpdatepackScreen extends Screen {
     // Configure the modpack repository here before distributing the mod. Until these are set the
     // check fails with the regular "check failed" message.
     // ---------------------------------------------------------------------------------------
-    private static final String OWNER = "YOUR_GITHUB_OWNER";
-    private static final String REPO = "YOUR_REPO";
+    private static final String OWNER = "ganganjue";
+    private static final String REPO = "Updatepack";
 
     private static final Component TITLE = Component.translatable("gui.updatepack.update_screen.title");
     private static final Component CHECKING = Component.translatable("gui.updatepack.checking");
