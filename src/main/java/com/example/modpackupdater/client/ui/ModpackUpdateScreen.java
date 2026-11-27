@@ -1,22 +1,17 @@
 package com.example.modpackupdater.client.ui;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 
 import javax.annotation.Nullable;
 
-import com.example.modpackupdater.ModpackUpdater;
+import com.example.modpackupdater.download.DownloadQueue;
 import com.example.modpackupdater.download.StagingManager;
 import com.example.modpackupdater.network.GitHubClient;
 import com.example.modpackupdater.network.Manifest;
 import com.example.modpackupdater.network.ManifestMod;
-import com.example.modpackupdater.plan.PlanEntry;
 import com.example.modpackupdater.plan.UpdatePlanStore;
 
 import net.minecraft.client.Minecraft;
@@ -32,18 +27,18 @@ import net.minecraft.network.chat.Component;
 /**
  * Modpack update screen.
  *
- * <p>Stage 5 downloads a single jar into the staging directory and records it in
- * {@code update-plan.json}. The {@code mods/} directory is never touched here: the early service
- * applies the plan on the next launch.</p>
+ * <p>Stage 6 adds a bounded download queue ("update all", three transfers at a time). Downloads
+ * land in the staging directory and are recorded in {@code update-plan.json}; {@code mods/} is
+ * never touched here, the early service applies the plan on the next launch.</p>
  */
 public class ModpackUpdateScreen extends Screen {
     // ---------------------------------------------------------------------------------------
-    // TODO(stage 6): replace both placeholders with the real modpack repository before shipping.
+    // TODO(stage 7): replace both placeholders with the real modpack repository before shipping.
     // ---------------------------------------------------------------------------------------
     private static final String OWNER = "YOUR_GITHUB_OWNER";
     private static final String REPO = "YOUR_REPO";
 
-    /** Local version is unknown until the mods directory is scanned; see stage 6. */
+    /** Local version is unknown until the mods directory is scanned. */
     private static final String UNKNOWN_LOCAL_VERSION = "unknown";
 
     private static final Component TITLE = Component.translatable("gui.modpackupdater.update_screen.title");
@@ -51,6 +46,9 @@ public class ModpackUpdateScreen extends Screen {
     private static final Component CHECKED = Component.translatable("gui.modpackupdater.checked");
     private static final Component FETCH_FAILED = Component.translatable("gui.modpackupdater.error.fetch");
     private static final Component PENDING_HINT = Component.translatable("gui.modpackupdater.hint.pending");
+    private static final Component SUMMARY_DOWNLOADING = Component.translatable("gui.modpackupdater.summary.downloading");
+    private static final Component SUMMARY_ALL_PENDING = Component.translatable("gui.modpackupdater.summary.all_pending");
+    private static final Component SUMMARY_PARTIAL_FAILED = Component.translatable("gui.modpackupdater.summary.partial_failed");
 
     private static final int TITLE_Y = 18;
     private static final int SUMMARY_Y = 34;
@@ -68,6 +66,7 @@ public class ModpackUpdateScreen extends Screen {
 
     private final StagingManager stagingManager = new StagingManager();
     private final UpdatePlanStore planStore = new UpdatePlanStore();
+    private final DownloadQueue downloadQueue = new DownloadQueue(Minecraft.getInstance());
 
     /** Keyed by file name, so a row keeps its state across window resizes. */
     private final Map<String, ModUpdateItem> items = new LinkedHashMap<>();
@@ -75,6 +74,8 @@ public class ModpackUpdateScreen extends Screen {
     private boolean manifestRequested;
     @Nullable
     private ModList modList;
+    @Nullable
+    private Button updateAllButton;
 
     public ModpackUpdateScreen() {
         super(TITLE);
@@ -89,9 +90,9 @@ public class ModpackUpdateScreen extends Screen {
                 new ModList(this, this.minecraft, this.width, listHeight, LIST_TOP, ENTRY_HEIGHT));
 
         int footerY = this.height - 28;
-        this.addRenderableWidget(Button.builder(
+        this.updateAllButton = this.addRenderableWidget(Button.builder(
                         Component.translatable("gui.modpackupdater.button.update_all"),
-                        button -> ModpackUpdater.LOGGER.info("clicked update all"))
+                        button -> this.startBatch())
                 .bounds(this.width / 2 - 124, footerY, 120, BUTTON_HEIGHT)
                 .build());
         this.addRenderableWidget(Button.builder(
@@ -101,6 +102,7 @@ public class ModpackUpdateScreen extends Screen {
                 .build());
 
         this.rebuild();
+        this.refreshUpdateAllButton();
         this.loadManifestAsync();
     }
 
@@ -116,9 +118,18 @@ public class ModpackUpdateScreen extends Screen {
         return false;
     }
 
-    /** Lets later stages replace the header line without rebuilding the screen. */
-    public void setStateSummary(Component summary) {
-        this.stateSummary = summary;
+    @Override
+    public void onClose() {
+        this.downloadQueue.shutdown();
+        super.onClose();
+    }
+
+    @Override
+    public void removed() {
+        super.removed();
+        // Covers screens replaced programmatically, which never go through onClose(). shutdown()
+        // is idempotent, so calling it from both places is safe.
+        this.downloadQueue.shutdown();
     }
 
     /**
@@ -146,6 +157,7 @@ public class ModpackUpdateScreen extends Screen {
                         this.stateSummary = CHECKED;
                     }
                     this.rebuild();
+                    this.refreshUpdateAllButton();
                 }, Minecraft.getInstance());
     }
 
@@ -176,65 +188,85 @@ public class ModpackUpdateScreen extends Screen {
         return List.copyOf(result);
     }
 
-    /**
-     * Stages one jar: download + SHA-256 verification on a worker thread, then append to the
-     * update plan. Nothing is copied into {@code mods/} - that happens on the next launch.
-     */
+    /** Single row button: stages exactly one jar through the same queue. */
     private void startDownload(ModUpdateItem item) {
         if (!item.status().actionable()) {
             return;
         }
-
         ModUpdateItem downloading = item.withStatus(UpdateStatus.DOWNLOADING, null);
         this.putItem(downloading);
-
-        ManifestMod mod = new ManifestMod(item.fileName(), item.remoteVersion(), item.downloadUrl(), item.sha256());
-        CompletableFuture.runAsync(() -> this.stage(mod))
-                .handleAsync((ignored, throwable) -> {
-                    ModUpdateItem finished;
-                    if (throwable != null) {
-                        Throwable cause = unwrap(throwable);
-                        ModpackUpdater.LOGGER.warn("Failed to stage {}", mod.fileName(), cause);
-                        finished = downloading.withStatus(UpdateStatus.FAILED, messageOf(cause));
-                    } else {
-                        ModpackUpdater.LOGGER.info("Staged {} into {}", mod.fileName(), StagingManager.STAGING_DIR_NAME);
-                        finished = downloading.withStatus(UpdateStatus.PENDING_RESTART, null);
-                    }
-                    this.putItem(finished);
-                    return null;
-                }, Minecraft.getInstance());
+        this.downloadQueue.submitOne(downloading, this.stagingManager, this.planStore, this::putItem);
     }
 
-    /** Blocking part of {@link #startDownload}; runs on a worker thread. */
-    private void stage(ManifestMod mod) {
-        try {
-            this.stagingManager.downloadToStaging(mod);
-            this.planStore.appendEntry(new PlanEntry(mod.fileName(), mod.fileName()));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+    /**
+     * "Update all": every {@link UpdateStatus#UPDATABLE} row goes to the queue at once, while the
+     * queue keeps at most {@link DownloadQueue#MAX_CONCURRENT_DOWNLOADS} transfers in flight. Rows
+     * already pending a restart are skipped by the status filter.
+     */
+    private void startBatch() {
+        List<ModUpdateItem> candidates = this.items.values().stream()
+                .filter(item -> item.status() == UpdateStatus.UPDATABLE)
+                .toList();
+        if (candidates.isEmpty() || this.downloadQueue.isBatchRunning()) {
+            this.refreshUpdateAllButton();
+            return;
         }
+
+        this.stateSummary = SUMMARY_DOWNLOADING;
+        // Mark everything first so the button cannot be clicked again while the batch runs.
+        for (ModUpdateItem candidate : candidates) {
+            this.putItem(candidate.withStatus(UpdateStatus.DOWNLOADING, null));
+        }
+
+        this.downloadQueue.submitAll(candidates, this.stagingManager, this.planStore, this::putItem)
+                .thenAcceptAsync(ignored -> this.refreshUpdateAllButton(), Minecraft.getInstance());
     }
 
-    /** Stores the new state and pushes it to the visible row, if that row still exists. */
+    /** Stores the new state, refreshes the visible row, the summary and the footer button. */
     private void putItem(ModUpdateItem item) {
         this.items.put(item.fileName(), item);
         if (this.modList != null) {
             this.modList.updateItem(item);
         }
+        this.updateSummary();
+        this.refreshUpdateAllButton();
     }
 
-    private static Throwable unwrap(Throwable throwable) {
-        Throwable current = throwable;
-        while ((current instanceof CompletionException || current instanceof UncheckedIOException)
-                && current.getCause() != null) {
-            current = current.getCause();
+    private void updateSummary() {
+        if (this.items.isEmpty()) {
+            return;
         }
-        return current;
+        boolean downloading = false;
+        boolean failed = false;
+        boolean updatable = false;
+        for (ModUpdateItem item : this.items.values()) {
+            switch (item.status()) {
+                case DOWNLOADING -> downloading = true;
+                case FAILED -> failed = true;
+                case UPDATABLE -> updatable = true;
+                default -> {
+                }
+            }
+        }
+
+        if (downloading) {
+            this.stateSummary = SUMMARY_DOWNLOADING;
+        } else if (failed) {
+            this.stateSummary = SUMMARY_PARTIAL_FAILED;
+        } else if (!updatable) {
+            this.stateSummary = SUMMARY_ALL_PENDING;
+        } else {
+            this.stateSummary = CHECKED;
+        }
     }
 
-    private static String messageOf(Throwable throwable) {
-        String message = throwable.getMessage();
-        return message == null || message.isBlank() ? throwable.toString() : message;
+    private void refreshUpdateAllButton() {
+        if (this.updateAllButton == null) {
+            return;
+        }
+        boolean anyUpdatable = this.items.values().stream()
+                .anyMatch(item -> item.status() == UpdateStatus.UPDATABLE);
+        this.updateAllButton.active = anyUpdatable && !this.downloadQueue.isBatchRunning();
     }
 
     /**

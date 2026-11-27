@@ -1,0 +1,174 @@
+package com.example.modpackupdater.download;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+
+import javax.annotation.Nullable;
+
+import org.slf4j.Logger;
+
+import com.example.modpackupdater.client.ui.ModUpdateItem;
+import com.example.modpackupdater.client.ui.UpdateStatus;
+import com.example.modpackupdater.network.ManifestMod;
+import com.example.modpackupdater.plan.PlanEntry;
+import com.example.modpackupdater.plan.UpdatePlanStore;
+import com.mojang.logging.LogUtils;
+
+/**
+ * Bounded background executor for staged downloads.
+ *
+ * <p>At most {@value #MAX_CONCURRENT_DOWNLOADS} jars are transferred at the same time; further
+ * items wait in the pool queue. Every {@code onDone} callback is dispatched through
+ * {@code callbackExecutor}, which the client passes as {@code Minecraft.getInstance()}, so touching
+ * widgets from a callback is safe.</p>
+ *
+ * <p>Only jars that need work are queued, the staging directory is the sole write target, and
+ * {@code mods/} is never touched.</p>
+ */
+public final class DownloadQueue {
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    /** Hard concurrency ceiling: the pool simply has no more threads than this. */
+    public static final int MAX_CONCURRENT_DOWNLOADS = 3;
+
+    private final ExecutorService pool;
+    private final Executor callbackExecutor;
+    private final AtomicBoolean batchRunning = new AtomicBoolean(false);
+    private final AtomicInteger downloadThreadIds = new AtomicInteger();
+
+    private volatile CompletableFuture<Void> currentBatch = CompletableFuture.completedFuture(null);
+
+    public DownloadQueue(Executor callbackExecutor) {
+        this.callbackExecutor = callbackExecutor;
+        ThreadFactory threadFactory = runnable -> {
+            Thread thread = new Thread(runnable, "modpack-updater-download-" + this.downloadThreadIds.incrementAndGet());
+            // Never keep the JVM alive: a missed shutdown must not hang game exit.
+            thread.setDaemon(true);
+            return thread;
+        };
+        this.pool = Executors.newFixedThreadPool(MAX_CONCURRENT_DOWNLOADS, threadFactory);
+    }
+
+    /**
+     * Stages every {@link UpdateStatus#UPDATABLE} item of {@code items}.
+     *
+     * <p>Clicking "update all" twice cannot start the batch twice: while a batch is running the
+     * same future is returned and nothing new is scheduled.</p>
+     *
+     * @return a future that completes when every queued item has finished, on the callback executor
+     */
+    public CompletableFuture<Void> submitAll(List<ModUpdateItem> items, StagingManager staging,
+                                             UpdatePlanStore plan, Consumer<ModUpdateItem> onDone) {
+        if (this.pool.isShutdown()) {
+            LOGGER.warn("Download queue is shut down; ignoring batch request");
+            return CompletableFuture.completedFuture(null);
+        }
+        if (!this.batchRunning.compareAndSet(false, true)) {
+            LOGGER.debug("Download batch already running; ignoring duplicate request");
+            return this.currentBatch;
+        }
+
+        List<ModUpdateItem> candidates = items.stream()
+                .filter(item -> item.status() == UpdateStatus.UPDATABLE)
+                .toList();
+        if (candidates.isEmpty()) {
+            this.batchRunning.set(false);
+            return CompletableFuture.completedFuture(null);
+        }
+
+        this.currentBatch = this.enqueue(candidates, staging, plan, onDone);
+        return this.currentBatch;
+    }
+
+    /** Stages a single item, e.g. the retry of a failed row or one row button press. */
+    public CompletableFuture<Void> submitOne(ModUpdateItem item, StagingManager staging,
+                                            UpdatePlanStore plan, Consumer<ModUpdateItem> onDone) {
+        if (this.pool.isShutdown()) {
+            LOGGER.warn("Download queue is shut down; ignoring request for {}", item.fileName());
+            return CompletableFuture.completedFuture(null);
+        }
+        return this.enqueue(List.of(item), staging, plan, onDone);
+    }
+
+    public boolean isBatchRunning() {
+        return this.batchRunning.get();
+    }
+
+    /** Lets in-flight transfers finish, then releases the worker threads. Idempotent. */
+    public void shutdown() {
+        if (!this.pool.isShutdown()) {
+            this.pool.shutdown();
+            LOGGER.debug("Download queue shut down");
+        }
+    }
+
+    private CompletableFuture<Void> enqueue(List<ModUpdateItem> items, StagingManager staging,
+                                            UpdatePlanStore plan, Consumer<ModUpdateItem> onDone) {
+        List<CompletableFuture<Void>> tasks = new ArrayList<>(items.size());
+        for (ModUpdateItem item : items) {
+            tasks.add(this.enqueueOne(item, staging, plan, onDone));
+        }
+        return CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new))
+                .whenComplete((ignored, throwable) -> this.batchRunning.set(false));
+    }
+
+    private CompletableFuture<Void> enqueueOne(ModUpdateItem item, StagingManager staging,
+                                               UpdatePlanStore plan, Consumer<ModUpdateItem> onDone) {
+        return CompletableFuture.supplyAsync(() -> this.stage(item, staging, plan), this.pool)
+                .handleAsync((result, throwable) -> {
+                    ModUpdateItem finished = throwable == null
+                            ? result
+                            : item.withStatus(UpdateStatus.FAILED, messageOf(unwrap(throwable)));
+                    try {
+                        onDone.accept(finished);
+                    } catch (RuntimeException e) {
+                        // A broken callback must not cancel the rest of the batch.
+                        LOGGER.warn("Download callback failed for {}", item.fileName(), e);
+                    }
+                    return null;
+                }, this.callbackExecutor);
+    }
+
+    /** Blocking part; runs on a pool thread and converts failures into a FAILED item. */
+    private ModUpdateItem stage(ModUpdateItem item, StagingManager staging, UpdatePlanStore plan) {
+        ManifestMod mod = new ManifestMod(item.fileName(), item.remoteVersion(), item.downloadUrl(), item.sha256());
+        try {
+            staging.downloadToStaging(mod);
+            plan.appendEntry(new PlanEntry(mod.fileName(), mod.fileName()));
+            LOGGER.info("Staged {}", mod.fileName());
+            return item.withStatus(UpdateStatus.PENDING_RESTART, null);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.warn("Failed to stage {}", mod.fileName(), e);
+            return item.withStatus(UpdateStatus.FAILED, messageOf(e));
+        }
+    }
+
+    @Nullable
+    private static Throwable unwrap(Throwable throwable) {
+        Throwable current = throwable;
+        while ((current instanceof CompletionException || current instanceof UncheckedIOException)
+                && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
+    private static String messageOf(@Nullable Throwable throwable) {
+        if (throwable == null) {
+            return "Unknown error";
+        }
+        String message = throwable.getMessage();
+        return message == null || message.isBlank() ? throwable.toString() : message;
+    }
+}
