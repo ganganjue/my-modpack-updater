@@ -12,6 +12,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 import javax.annotation.Nullable;
@@ -46,6 +47,9 @@ public final class DownloadQueue {
     private final ExecutorService pool;
     /** Where release assets are fetched from; switched by the mirror probe on the update screen. */
     private volatile GitHubMirror mirror = GitHubMirror.DIRECT;
+    /** Receives throttled progress updates on the callback executor; set by the screen. */
+    @Nullable
+    private volatile BiConsumer<String, DownloadProgress> progressSink;
     private final Executor callbackExecutor;
     private final AtomicBoolean batchRunning = new AtomicBoolean(false);
     private final AtomicInteger downloadThreadIds = new AtomicInteger();
@@ -104,6 +108,11 @@ public final class DownloadQueue {
         return this.enqueue(List.of(item), staging, plan, onDone);
     }
 
+    /** Registers where transfer progress is delivered (file name to progress). */
+    public void setProgressSink(@Nullable BiConsumer<String, DownloadProgress> sink) {
+        this.progressSink = sink;
+    }
+
     /** Chooses the source used for the next transfers. */
     public void setMirror(GitHubMirror mirror) {
         this.mirror = mirror == null ? GitHubMirror.DIRECT : mirror;
@@ -152,8 +161,16 @@ public final class DownloadQueue {
     private ModUpdateItem stage(ModUpdateItem item, StagingManager staging, UpdatePlanStore plan) {
         ManifestMod mod = new ManifestMod(item.fileName(), item.remoteVersion(), item.downloadUrl(),
                 item.sha256(), item.modId());
+        Consumer<DownloadProgress> progress = update -> {
+            BiConsumer<String, DownloadProgress> sink = this.progressSink;
+            if (sink == null) {
+                return;
+            }
+            this.callbackExecutor.execute(() -> sink.accept(item.fileName(), update));
+        };
+
         try {
-            staging.downloadToStaging(mod, this.mirror);
+            staging.downloadToStaging(mod, this.mirror, progress);
             plan.appendEntry(new PlanEntry(mod.fileName(), mod.fileName()));
             LOGGER.info("Staged {}", mod.fileName());
             return item.withStatus(UpdateStatus.PENDING_RESTART, null);

@@ -3,12 +3,15 @@ package com.example.updatepack.client.ui;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.annotation.Nullable;
 
 import com.example.updatepack.Updatepack;
+import com.example.updatepack.download.DownloadProgress;
 import com.example.updatepack.download.DownloadQueue;
 import com.example.updatepack.download.StagingManager;
 import com.example.updatepack.network.GitHubClient;
@@ -78,6 +81,8 @@ public class UpdatepackScreen extends Screen {
 
     /** Keyed by file name, so a row keeps its state across window resizes. */
     private final Map<String, ModUpdateItem> items = new LinkedHashMap<>();
+    /** Live transfer progress per file name, cleared as soon as a row leaves DOWNLOADING. */
+    private final Map<String, DownloadProgress> progressByFile = new ConcurrentHashMap<>();
     private Component stateSummary = CHECKING;
     private boolean manifestRequested;
     private boolean fetchFailed;
@@ -120,6 +125,7 @@ public class UpdatepackScreen extends Screen {
                 .bounds(8, footerY, 56, BUTTON_HEIGHT)
                 .build());
 
+        this.downloadQueue.setProgressSink(this.progressByFile::put);
         this.rebuild();
         this.refreshPrimaryButton();
         this.loadManifestAsync();
@@ -288,6 +294,7 @@ public class UpdatepackScreen extends Screen {
             return;
         }
         ModUpdateItem downloading = item.withStatus(UpdateStatus.DOWNLOADING, null);
+        this.progressByFile.remove(item.fileName());
         this.putItem(downloading);
         this.downloadQueue.submitOne(downloading, this.stagingManager, this.planStore, this::putItem);
     }
@@ -309,6 +316,7 @@ public class UpdatepackScreen extends Screen {
         this.stateSummary = SUMMARY_DOWNLOADING;
         // Mark everything first so the button cannot be clicked again while the batch runs.
         for (ModUpdateItem candidate : candidates) {
+            this.progressByFile.remove(candidate.fileName());
             this.putItem(candidate.withStatus(UpdateStatus.DOWNLOADING, null));
         }
 
@@ -346,12 +354,21 @@ public class UpdatepackScreen extends Screen {
 
     /** Stores the new state, refreshes the visible row, the summary and the footer button. */
     private void putItem(ModUpdateItem item) {
+        if (item.status() != UpdateStatus.DOWNLOADING) {
+            this.progressByFile.remove(item.fileName());
+        }
         this.items.put(item.fileName(), item);
         if (this.modList != null) {
             this.modList.updateItem(item);
         }
         this.updateSummary();
         this.refreshPrimaryButton();
+    }
+
+    /** @return the live transfer progress of a row, or {@code null} when it is not downloading. */
+    @Nullable
+    DownloadProgress progressOf(String fileName) {
+        return this.progressByFile.get(fileName);
     }
 
     private void updateSummary() {
@@ -382,6 +399,17 @@ public class UpdatepackScreen extends Screen {
         } else {
             this.stateSummary = CHECKED;
         }
+    }
+
+    private static String formatSpeed(double bytesPerSecond) {
+        if (bytesPerSecond <= 0.0) {
+            return "-";
+        }
+        double kilobytes = bytesPerSecond / 1024.0;
+        if (kilobytes >= 1024.0) {
+            return String.format(Locale.ROOT, "%.1f MB/s", kilobytes / 1024.0);
+        }
+        return String.format(Locale.ROOT, "%.0f KB/s", kilobytes);
     }
 
     private void refreshPrimaryButton() {
@@ -481,16 +509,42 @@ public class UpdatepackScreen extends Screen {
                         left + 4, top + 4, TEXT_COLOR, false);
                 graphics.drawString(font, versions, versionsX, top + 4, SUBTLE_TEXT_COLOR, false);
 
-                Component secondLine = this.secondLine();
-                if (secondLine != null) {
-                    // Truncated to the row: error messages can be arbitrarily long.
-                    graphics.drawString(font, font.plainSubstrByWidth(secondLine.getString(), width - 8),
-                            left + 4, top + 18, this.secondLineColor(), false);
+                DownloadProgress progress = this.item.status() == UpdateStatus.DOWNLOADING
+                        ? this.owner.progressOf(this.item.fileName())
+                        : null;
+                if (progress != null) {
+                    this.renderProgress(graphics, font, progress, left, top, width);
+                } else {
+                    Component secondLine = this.secondLine();
+                    if (secondLine != null) {
+                        // Truncated to the row: error messages can be arbitrarily long.
+                        graphics.drawString(font, font.plainSubstrByWidth(secondLine.getString(), width - 8),
+                                left + 4, top + 18, this.secondLineColor(), false);
+                    }
                 }
 
                 this.actionButton.setX(buttonX);
                 this.actionButton.setY(top + (height - BUTTON_HEIGHT) / 2);
                 this.actionButton.render(graphics, mouseX, mouseY, partialTick);
+            }
+
+            /** Thin bar on the left, "下载中 42% · 1.2 MB/s" on the right. */
+            private void renderProgress(GuiGraphics graphics, Font font, DownloadProgress progress,
+                                        int left, int top, int width) {
+                int percent = Math.min(100, (int) Math.floor(progress.fraction() * 100.0F));
+                Component text = Component.translatable("gui.updatepack.progress",
+                        String.valueOf(percent), formatSpeed(progress.bytesPerSecond()));
+                int textWidth = font.width(text);
+                int barX = left + 4;
+                int barY = top + 21;
+                int barWidth = Math.max(40, width - 8 - textWidth - 10);
+
+                graphics.fill(barX, barY, barX + barWidth, barY + 4, 0x40FFFFFF);
+                int filled = (int) (barWidth * progress.fraction());
+                if (filled > 0) {
+                    graphics.fill(barX, barY, barX + filled, barY + 4, 0xFF5AA9FF);
+                }
+                graphics.drawString(font, text, barX + barWidth + 6, top + 17, SUBTLE_TEXT_COLOR, false);
             }
 
             @Nullable

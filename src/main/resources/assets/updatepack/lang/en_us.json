@@ -18,5 +18,6 @@
   "gui.updatepack.summary.partial_failed": "Some downloads failed. Retry the failed rows; downloaded updates apply after a restart.",
   "gui.updatepack.button.probe": "Test speed",
   "gui.updatepack.mirror.probing": "Testing sources...",
-  "gui.updatepack.mirror.selected": "Source: %s · %s ms"
+  "gui.updatepack.mirror.selected": "Source: %s · %s ms",
+  "gui.updatepack.progress": "Downloading %s%% · %s"
 }
