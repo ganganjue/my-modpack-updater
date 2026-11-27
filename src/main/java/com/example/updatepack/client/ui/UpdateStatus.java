@@ -13,9 +13,7 @@ public enum UpdateStatus {
     DOWNLOADING("gui.updatepack.button.downloading", false),
     PENDING_RESTART("gui.updatepack.button.pending", false),
     FAILED("gui.updatepack.button.retry", true),
-    UP_TO_DATE("gui.updatepack.button.uptodate", false),
-    /** The jar exists in mods/ but carries no mod metadata, e.g. the early service jar. */
-    NON_MOD("gui.updatepack.button.not_a_mod", false);
+    UP_TO_DATE("gui.updatepack.button.uptodate", false);
 
     private final String labelKey;
     private final boolean actionable;

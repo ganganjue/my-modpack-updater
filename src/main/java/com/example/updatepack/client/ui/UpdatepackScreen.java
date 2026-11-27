@@ -250,17 +250,10 @@ public class UpdatepackScreen extends Screen {
         List<ModUpdateItem> result = new ArrayList<>(manifest.mods().size());
         for (ManifestMod mod : manifest.mods()) {
             String localVersion = localMods.versionOf(mod.modId(), mod.fileName());
-            UpdateStatus status;
-            if (localMods.isNonModJar(mod.fileName())) {
-                // A jar without mod metadata lives in mods/ but is not a mod (the early service
-                // jar). Offering it as an update target would stage a file nothing can apply.
-                status = UpdateStatus.NON_MOD;
-            } else if (!LocalModsScanner.UNKNOWN_VERSION.equals(localVersion)
-                    && VersionUtil.isAtLeast(localVersion, mod.remoteVersion())) {
-                status = UpdateStatus.UP_TO_DATE;
-            } else {
-                status = UpdateStatus.UPDATABLE;
-            }
+            UpdateStatus status = !LocalModsScanner.UNKNOWN_VERSION.equals(localVersion)
+                    && VersionUtil.isAtLeast(localVersion, mod.remoteVersion())
+                    ? UpdateStatus.UP_TO_DATE
+                    : UpdateStatus.UPDATABLE;
             result.add(new ModUpdateItem(
                     mod.fileName(),
                     mod.modId(),

@@ -21,7 +21,6 @@ import org.slf4j.Logger;
 
 import com.example.updatepack.network.GitHubMirror;
 import com.example.updatepack.network.ManifestMod;
-import com.example.updatepack.util.LocalModsScanner;
 import com.mojang.logging.LogUtils;
 
 import net.neoforged.fml.loading.FMLPaths;
@@ -100,12 +99,6 @@ public final class StagingManager {
             if (!actualHash.equalsIgnoreCase(expectedHash.trim())) {
                 throw new IOException("SHA-256 mismatch for " + fileName
                         + ": expected " + expectedHash + " but got " + actualHash);
-            }
-
-            if (!LocalModsScanner.isModJar(temp)) {
-                // Service jars and other non-mod files must never be staged: the updater only
-                // manages mods, and replacing a service jar with itself can never be applied.
-                throw new IOException("Downloaded jar is not a mod (no META-INF/neoforge.mods.toml): " + fileName);
             }
 
             moveIntoPlace(temp, target);
