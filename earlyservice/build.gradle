@@ -19,6 +19,11 @@ repositories {
         name = 'NeoForged'
         url = uri('https://maven.neoforged.net/releases')
     }
+    // FancyModLoader depends on com.mojang:logging, which only Mojang publishes.
+    maven {
+        name = 'Mojang'
+        url = uri('https://libraries.minecraft.net')
+    }
     mavenCentral()
 }
 
