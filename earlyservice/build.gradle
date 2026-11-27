@@ -1,0 +1,44 @@
+// Standalone FancyModLoader service (SPI) jar. It is not a mod: no neoforge.mods.toml, no @Mod.
+// FML scans jars inside mods/ for META-INF/services entries at launch stage 0 and loads the
+// providers into its service layer, before any mod file is discovered.
+plugins {
+    id 'java'
+}
+
+group = mod_group_id
+version = mod_version
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    maven {
+        name = 'NeoForged'
+        url = uri('https://maven.neoforged.net/releases')
+    }
+    mavenCentral()
+}
+
+dependencies {
+    // Compile against the loader API only. compileOnly keeps FML out of the produced jar: at runtime
+    // the loader that is already running provides these classes.
+    compileOnly "net.neoforged.fancymodloader:loader:${fml_loader_version}"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('jar', Jar).configure {
+    // Distinct file name so the game log and the CI artifacts cannot mix it up with the mod jar.
+    archiveBaseName.set("${mod_id}-earlyservice")
+    manifest {
+        attributes(
+                'Implementation-Title': "${mod_name} early service",
+                'Implementation-Version': project.version
+        )
+    }
+}

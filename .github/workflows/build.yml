@@ -19,6 +19,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v3
 
+      # Builds both the mod jar and the :earlyservice SPI jar.
       - name: Build
         run: ./gradlew build --no-daemon --stacktrace
 
@@ -26,4 +27,10 @@ jobs:
         with:
           name: mod-jar
           path: build/libs/*.jar
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: earlyservice-jar
+          path: earlyservice/build/libs/*.jar
           if-no-files-found: error
