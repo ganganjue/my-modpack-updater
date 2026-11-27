@@ -2,6 +2,8 @@
   "gui.modpackupdater.update_button": "整合包更新",
   "gui.modpackupdater.update_screen.title": "整合包更新",
   "gui.modpackupdater.checking": "正在检查更新...",
+  "gui.modpackupdater.checked": "检查完成",
+  "gui.modpackupdater.error.fetch": "检查更新失败，请检查网络或稍后重试",
   "gui.modpackupdater.button.update": "更新",
   "gui.modpackupdater.button.downloading": "下载中...",
   "gui.modpackupdater.button.pending": "已下载",

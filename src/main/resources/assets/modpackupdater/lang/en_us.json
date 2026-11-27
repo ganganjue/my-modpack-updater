@@ -2,6 +2,8 @@
   "gui.modpackupdater.update_button": "Modpack Update",
   "gui.modpackupdater.update_screen.title": "Modpack Update",
   "gui.modpackupdater.checking": "Checking for updates...",
+  "gui.modpackupdater.checked": "Check complete",
+  "gui.modpackupdater.error.fetch": "Update check failed. Check your connection and try again.",
   "gui.modpackupdater.button.update": "Update",
   "gui.modpackupdater.button.downloading": "Downloading...",
   "gui.modpackupdater.button.pending": "Downloaded",

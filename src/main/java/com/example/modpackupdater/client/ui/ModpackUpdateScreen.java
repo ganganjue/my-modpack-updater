@@ -6,6 +6,9 @@ import java.util.List;
 import javax.annotation.Nullable;
 
 import com.example.modpackupdater.ModpackUpdater;
+import com.example.modpackupdater.network.GitHubClient;
+import com.example.modpackupdater.network.Manifest;
+import com.example.modpackupdater.network.ManifestMod;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -20,12 +23,24 @@ import net.minecraft.network.chat.Component;
 /**
  * Modpack update screen.
  *
- * <p>Stage 3 is a static shell: the list is filled with mocked {@link ModUpdateItem}s and no
- * network or download code runs. Clicking a row button only logs.</p>
+ * <p>Stage 4 loads the manifest from the latest GitHub Release asynchronously and shows one row
+ * per manifest entry. Local version detection and downloading arrive later; nothing here touches
+ * the file system yet.</p>
  */
 public class ModpackUpdateScreen extends Screen {
+    // ---------------------------------------------------------------------------------------
+    // TODO(stage 5): replace both placeholders with the real modpack repository before shipping.
+    // ---------------------------------------------------------------------------------------
+    private static final String OWNER = "YOUR_GITHUB_OWNER";
+    private static final String REPO = "YOUR_REPO";
+
+    /** Local version is unknown until the mods directory is scanned in stage 5. */
+    private static final String UNKNOWN_LOCAL_VERSION = "unknown";
+
     private static final Component TITLE = Component.translatable("gui.modpackupdater.update_screen.title");
     private static final Component CHECKING = Component.translatable("gui.modpackupdater.checking");
+    private static final Component CHECKED = Component.translatable("gui.modpackupdater.checked");
+    private static final Component FETCH_FAILED = Component.translatable("gui.modpackupdater.error.fetch");
     private static final Component PENDING_HINT = Component.translatable("gui.modpackupdater.hint.pending");
 
     private static final int TITLE_Y = 18;
@@ -42,11 +57,9 @@ public class ModpackUpdateScreen extends Screen {
     private static final int SUBTLE_TEXT_COLOR = 0xFFA0A0A0;
     private static final int ERROR_TEXT_COLOR = 0xFFFF6B6B;
 
-    private static final String MOCK_SHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    private static final String MOCK_URL_BASE = "https://github.com/OWNER/REPO/releases/download/v1.0.1/";
-
-    private final List<ModUpdateItem> items = new ArrayList<>();
+    private List<ModUpdateItem> items = List.of();
     private Component stateSummary = CHECKING;
+    private boolean manifestRequested;
     @Nullable
     private ModList modList;
 
@@ -57,14 +70,10 @@ public class ModpackUpdateScreen extends Screen {
     @Override
     protected void init() {
         super.init();
-        this.loadMockItems();
 
         int listHeight = Math.max(ENTRY_HEIGHT * 2, this.height - LIST_TOP - FOOTER_HEIGHT);
         this.modList = this.addRenderableWidget(
                 new ModList(this.minecraft, this.width, listHeight, LIST_TOP, ENTRY_HEIGHT));
-        for (ModUpdateItem item : this.items) {
-            this.modList.addItem(item);
-        }
 
         int footerY = this.height - 28;
         this.addRenderableWidget(Button.builder(
@@ -77,6 +86,9 @@ public class ModpackUpdateScreen extends Screen {
                         button -> this.onClose())
                 .bounds(this.width / 2 + 4, footerY, 120, BUTTON_HEIGHT)
                 .build());
+
+        this.rebuild();
+        this.loadManifestAsync();
     }
 
     @Override
@@ -91,27 +103,62 @@ public class ModpackUpdateScreen extends Screen {
         return false;
     }
 
-    /** Called by later stages once the manifest has been read. */
+    /** Lets later stages replace the header line without rebuilding the screen. */
     public void setStateSummary(Component summary) {
         this.stateSummary = summary;
     }
 
     /**
-     * Hardcoded demo data for stage 3: two updatable mods, one already staged, one up to date
-     * and one failure. Replaced by real manifest data in stage 4.
+     * Fires the manifest request once per screen instance.
+     *
+     * <p>{@code init()} also runs on window resize (through {@code rebuildWidgets()}), so without
+     * this guard every resize would start another HTTP request.</p>
      */
-    private void loadMockItems() {
-        this.items.clear();
-        this.items.add(new ModUpdateItem("create-1.21.1-6.0.4.jar", "6.0.4", "6.0.6",
-                MOCK_URL_BASE + "create-1.21.1-6.0.6.jar", MOCK_SHA256, UpdateStatus.UPDATABLE, null));
-        this.items.add(new ModUpdateItem("jei-1.21.1-19.21.0.247.jar", "19.21.0.247", "19.21.0.248",
-                MOCK_URL_BASE + "jei-1.21.1-19.21.0.248.jar", MOCK_SHA256, UpdateStatus.UPDATABLE, null));
-        this.items.add(new ModUpdateItem("appleskin-neoforge-1.21.1-3.0.6.jar", "3.0.6", "3.0.7",
-                MOCK_URL_BASE + "appleskin-neoforge-1.21.1-3.0.7.jar", MOCK_SHA256, UpdateStatus.PENDING_RESTART, null));
-        this.items.add(new ModUpdateItem("curios-neoforge-9.0.1+1.21.1.jar", "9.0.1+1.21.1", "9.0.1+1.21.1",
-                MOCK_URL_BASE + "curios-neoforge-9.0.1+1.21.1.jar", MOCK_SHA256, UpdateStatus.UP_TO_DATE, null));
-        this.items.add(new ModUpdateItem("farmers-delight-1.21.1-1.2.6.jar", "1.2.6", "1.2.7",
-                MOCK_URL_BASE + "farmers-delight-1.21.1-1.2.7.jar", MOCK_SHA256, UpdateStatus.FAILED, "download timed out (mock)"));
+    private void loadManifestAsync() {
+        if (this.manifestRequested) {
+            return;
+        }
+        this.manifestRequested = true;
+        this.stateSummary = CHECKING;
+
+        GitHubClient.fetchLatestManifest(OWNER, REPO)
+                .thenAcceptAsync(manifest -> {
+                    if (manifest == null) {
+                        this.items = List.of();
+                        this.stateSummary = FETCH_FAILED;
+                    } else {
+                        this.items = this.toItems(manifest);
+                        this.stateSummary = CHECKED;
+                    }
+                    this.rebuild();
+                }, Minecraft.getInstance());
+    }
+
+    /** Replaces the list content from {@link #items}; safe to call repeatedly. */
+    private void rebuild() {
+        if (this.modList != null) {
+            this.modList.setItems(this.items);
+        }
+    }
+
+    /**
+     * Maps manifest entries to rows. The local version is not known yet, so every entry that
+     * declares a different remote version counts as updatable.
+     */
+    private List<ModUpdateItem> toItems(Manifest manifest) {
+        List<ModUpdateItem> result = new ArrayList<>(manifest.mods().size());
+        for (ManifestMod mod : manifest.mods()) {
+            boolean updatable = !UNKNOWN_LOCAL_VERSION.equals(mod.remoteVersion());
+            result.add(new ModUpdateItem(
+                    mod.fileName(),
+                    UNKNOWN_LOCAL_VERSION,
+                    mod.remoteVersion(),
+                    mod.downloadUrl(),
+                    mod.sha256(),
+                    updatable ? UpdateStatus.UPDATABLE : UpdateStatus.UP_TO_DATE,
+                    null));
+        }
+        return List.copyOf(result);
     }
 
     /**
@@ -128,9 +175,14 @@ public class ModpackUpdateScreen extends Screen {
             return Math.min(this.width - 40, ROW_MAX_WIDTH);
         }
 
-        void addItem(ModUpdateItem item) {
-            // addEntry is protected in AbstractSelectionList, so adding goes through the subclass.
-            this.addEntry(new Entry(item));
+        /** Clears and refills the list; calling it twice yields the same visible rows. */
+        void setItems(List<ModUpdateItem> items) {
+            // clearEntries/addEntry are protected in AbstractSelectionList, hence this wrapper.
+            this.clearEntries();
+            for (ModUpdateItem item : items) {
+                this.addEntry(new Entry(item));
+            }
+            this.setScrollAmount(0.0);
         }
 
         static class Entry extends ContainerObjectSelectionList.Entry<Entry> {
