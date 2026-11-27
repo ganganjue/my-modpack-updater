@@ -142,7 +142,8 @@ public final class DownloadQueue {
 
     /** Blocking part; runs on a pool thread and converts failures into a FAILED item. */
     private ModUpdateItem stage(ModUpdateItem item, StagingManager staging, UpdatePlanStore plan) {
-        ManifestMod mod = new ManifestMod(item.fileName(), item.remoteVersion(), item.downloadUrl(), item.sha256());
+        ManifestMod mod = new ManifestMod(item.fileName(), item.remoteVersion(), item.downloadUrl(),
+                item.sha256(), item.modId());
         try {
             staging.downloadToStaging(mod);
             plan.appendEntry(new PlanEntry(mod.fileName(), mod.fileName()));

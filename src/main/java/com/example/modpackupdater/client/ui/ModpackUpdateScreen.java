@@ -4,15 +4,19 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 import javax.annotation.Nullable;
 
+import com.example.modpackupdater.ModpackUpdater;
 import com.example.modpackupdater.download.DownloadQueue;
 import com.example.modpackupdater.download.StagingManager;
 import com.example.modpackupdater.network.GitHubClient;
 import com.example.modpackupdater.network.Manifest;
 import com.example.modpackupdater.network.ManifestMod;
 import com.example.modpackupdater.plan.UpdatePlanStore;
+import com.example.modpackupdater.util.LocalModsScanner;
+import com.example.modpackupdater.util.VersionUtil;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -27,19 +31,17 @@ import net.minecraft.network.chat.Component;
 /**
  * Modpack update screen.
  *
- * <p>Stage 6 adds a bounded download queue ("update all", three transfers at a time). Downloads
- * land in the staging directory and are recorded in {@code update-plan.json}; {@code mods/} is
- * never touched here, the early service applies the plan on the next launch.</p>
+ * <p>Checks the latest GitHub release, compares it against the jars installed in {@code mods/} and
+ * stages the selected downloads. {@code mods/} is never written here: the staged jars plus
+ * {@code update-plan.json} are applied by the early service on the next launch.</p>
  */
 public class ModpackUpdateScreen extends Screen {
     // ---------------------------------------------------------------------------------------
-    // TODO(stage 7): replace both placeholders with the real modpack repository before shipping.
+    // Configure the modpack repository here before distributing the mod. Until these are set the
+    // check fails with the regular "check failed" message.
     // ---------------------------------------------------------------------------------------
     private static final String OWNER = "YOUR_GITHUB_OWNER";
     private static final String REPO = "YOUR_REPO";
-
-    /** Local version is unknown until the mods directory is scanned. */
-    private static final String UNKNOWN_LOCAL_VERSION = "unknown";
 
     private static final Component TITLE = Component.translatable("gui.modpackupdater.update_screen.title");
     private static final Component CHECKING = Component.translatable("gui.modpackupdater.checking");
@@ -49,6 +51,8 @@ public class ModpackUpdateScreen extends Screen {
     private static final Component SUMMARY_DOWNLOADING = Component.translatable("gui.modpackupdater.summary.downloading");
     private static final Component SUMMARY_ALL_PENDING = Component.translatable("gui.modpackupdater.summary.all_pending");
     private static final Component SUMMARY_PARTIAL_FAILED = Component.translatable("gui.modpackupdater.summary.partial_failed");
+    private static final Component BUTTON_UPDATE_ALL = Component.translatable("gui.modpackupdater.button.update_all");
+    private static final Component BUTTON_RECHECK = Component.translatable("gui.modpackupdater.button.recheck");
 
     private static final int TITLE_Y = 18;
     private static final int SUMMARY_Y = 34;
@@ -72,10 +76,11 @@ public class ModpackUpdateScreen extends Screen {
     private final Map<String, ModUpdateItem> items = new LinkedHashMap<>();
     private Component stateSummary = CHECKING;
     private boolean manifestRequested;
+    private boolean fetchFailed;
     @Nullable
     private ModList modList;
     @Nullable
-    private Button updateAllButton;
+    private Button primaryButton;
 
     public ModpackUpdateScreen() {
         super(TITLE);
@@ -90,9 +95,7 @@ public class ModpackUpdateScreen extends Screen {
                 new ModList(this, this.minecraft, this.width, listHeight, LIST_TOP, ENTRY_HEIGHT));
 
         int footerY = this.height - 28;
-        this.updateAllButton = this.addRenderableWidget(Button.builder(
-                        Component.translatable("gui.modpackupdater.button.update_all"),
-                        button -> this.startBatch())
+        this.primaryButton = this.addRenderableWidget(Button.builder(BUTTON_UPDATE_ALL, button -> this.onPrimaryPressed())
                 .bounds(this.width / 2 - 124, footerY, 120, BUTTON_HEIGHT)
                 .build());
         this.addRenderableWidget(Button.builder(
@@ -102,7 +105,7 @@ public class ModpackUpdateScreen extends Screen {
                 .build());
 
         this.rebuild();
-        this.refreshUpdateAllButton();
+        this.refreshPrimaryButton();
         this.loadManifestAsync();
     }
 
@@ -143,22 +146,45 @@ public class ModpackUpdateScreen extends Screen {
             return;
         }
         this.manifestRequested = true;
+        this.fetchFailed = false;
         this.stateSummary = CHECKING;
+        this.refreshPrimaryButton();
 
         GitHubClient.fetchLatestManifest(OWNER, REPO)
                 .thenAcceptAsync(manifest -> {
-                    this.items.clear();
                     if (manifest == null) {
+                        // Offline, HTTP error, or a manifest that could not be parsed: show the
+                        // retry affordance instead of leaving an empty screen with no way back.
+                        this.fetchFailed = true;
+                        this.items.clear();
                         this.stateSummary = FETCH_FAILED;
-                    } else {
-                        for (ModUpdateItem item : this.toItems(manifest)) {
-                            this.items.put(item.fileName(), item);
-                        }
-                        this.stateSummary = CHECKED;
+                        this.rebuild();
+                        this.refreshPrimaryButton();
+                        return;
                     }
-                    this.rebuild();
-                    this.refreshUpdateAllButton();
+                    this.applyManifest(manifest);
                 }, Minecraft.getInstance());
+    }
+
+    /** Scans {@code mods/} off the client thread, then fills the list on it. */
+    private void applyManifest(Manifest manifest) {
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return LocalModsScanner.scan();
+            } catch (RuntimeException e) {
+                ModpackUpdater.LOGGER.warn("Could not scan the mods folder; every version is unknown", e);
+                return LocalModsScanner.Index.EMPTY;
+            }
+        }).thenAcceptAsync(localMods -> {
+            this.items.clear();
+            for (ModUpdateItem item : this.toItems(manifest, localMods)) {
+                this.items.put(item.fileName(), item);
+            }
+            this.fetchFailed = false;
+            this.stateSummary = CHECKED;
+            this.rebuild();
+            this.refreshPrimaryButton();
+        }, Minecraft.getInstance());
     }
 
     /** Replaces the list content from {@link #items}; safe to call repeatedly. */
@@ -169,23 +195,43 @@ public class ModpackUpdateScreen extends Screen {
     }
 
     /**
-     * Maps manifest entries to rows. The local version is not known yet, so every entry that
-     * declares a different remote version counts as updatable.
+     * Joins manifest entries with the installed versions.
+     *
+     * <p>An unreadable local version stays {@code unknown} and therefore counts as updatable: a
+     * missing version must never hide an update.</p>
      */
-    private List<ModUpdateItem> toItems(Manifest manifest) {
+    private List<ModUpdateItem> toItems(Manifest manifest, LocalModsScanner.Index localMods) {
         List<ModUpdateItem> result = new ArrayList<>(manifest.mods().size());
         for (ManifestMod mod : manifest.mods()) {
-            boolean updatable = !UNKNOWN_LOCAL_VERSION.equals(mod.remoteVersion());
+            String localVersion = localMods.versionOf(mod.modId(), mod.fileName());
+            boolean upToDate = !LocalModsScanner.UNKNOWN_VERSION.equals(localVersion)
+                    && VersionUtil.isAtLeast(localVersion, mod.remoteVersion());
             result.add(new ModUpdateItem(
                     mod.fileName(),
-                    UNKNOWN_LOCAL_VERSION,
+                    mod.modId(),
+                    localVersion,
                     mod.remoteVersion(),
                     mod.downloadUrl(),
                     mod.sha256(),
-                    updatable ? UpdateStatus.UPDATABLE : UpdateStatus.UP_TO_DATE,
+                    upToDate ? UpdateStatus.UP_TO_DATE : UpdateStatus.UPDATABLE,
                     null));
         }
         return List.copyOf(result);
+    }
+
+    private void onPrimaryPressed() {
+        if (this.fetchFailed) {
+            this.retryManifest();
+        } else {
+            this.startBatch();
+        }
+    }
+
+    private void retryManifest() {
+        this.manifestRequested = false;
+        this.items.clear();
+        this.rebuild();
+        this.loadManifestAsync();
     }
 
     /** Single row button: stages exactly one jar through the same queue. */
@@ -201,14 +247,14 @@ public class ModpackUpdateScreen extends Screen {
     /**
      * "Update all": every {@link UpdateStatus#UPDATABLE} row goes to the queue at once, while the
      * queue keeps at most {@link DownloadQueue#MAX_CONCURRENT_DOWNLOADS} transfers in flight. Rows
-     * already pending a restart are skipped by the status filter.
+     * that are up to date or already pending a restart are skipped by the status filter.
      */
     private void startBatch() {
         List<ModUpdateItem> candidates = this.items.values().stream()
                 .filter(item -> item.status() == UpdateStatus.UPDATABLE)
                 .toList();
         if (candidates.isEmpty() || this.downloadQueue.isBatchRunning()) {
-            this.refreshUpdateAllButton();
+            this.refreshPrimaryButton();
             return;
         }
 
@@ -219,7 +265,7 @@ public class ModpackUpdateScreen extends Screen {
         }
 
         this.downloadQueue.submitAll(candidates, this.stagingManager, this.planStore, this::putItem)
-                .thenAcceptAsync(ignored -> this.refreshUpdateAllButton(), Minecraft.getInstance());
+                .thenAcceptAsync(ignored -> this.refreshPrimaryButton(), Minecraft.getInstance());
     }
 
     /** Stores the new state, refreshes the visible row, the summary and the footer button. */
@@ -229,7 +275,7 @@ public class ModpackUpdateScreen extends Screen {
             this.modList.updateItem(item);
         }
         this.updateSummary();
-        this.refreshUpdateAllButton();
+        this.refreshPrimaryButton();
     }
 
     private void updateSummary() {
@@ -260,13 +306,19 @@ public class ModpackUpdateScreen extends Screen {
         }
     }
 
-    private void refreshUpdateAllButton() {
-        if (this.updateAllButton == null) {
+    private void refreshPrimaryButton() {
+        if (this.primaryButton == null) {
             return;
         }
+        if (this.fetchFailed) {
+            this.primaryButton.setMessage(BUTTON_RECHECK);
+            this.primaryButton.active = true;
+            return;
+        }
+        this.primaryButton.setMessage(BUTTON_UPDATE_ALL);
         boolean anyUpdatable = this.items.values().stream()
                 .anyMatch(item -> item.status() == UpdateStatus.UPDATABLE);
-        this.updateAllButton.active = anyUpdatable && !this.downloadQueue.isBatchRunning();
+        this.primaryButton.active = anyUpdatable && !this.downloadQueue.isBatchRunning();
     }
 
     /**
@@ -353,6 +405,7 @@ public class ModpackUpdateScreen extends Screen {
 
                 Component secondLine = this.secondLine();
                 if (secondLine != null) {
+                    // Truncated to the row: error messages can be arbitrarily long.
                     graphics.drawString(font, font.plainSubstrByWidth(secondLine.getString(), width - 8),
                             left + 4, top + 18, this.secondLineColor(), false);
                 }

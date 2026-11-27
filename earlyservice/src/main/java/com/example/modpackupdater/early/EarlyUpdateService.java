@@ -35,6 +35,8 @@ import net.neoforged.neoforgespi.locating.IModFileCandidateLocator;
  */
 public final class EarlyUpdateService implements IModFileCandidateLocator {
     private static final Logger LOGGER = LoggerFactory.getLogger("ModpackUpdater/EarlyService");
+    /** Prefix kept on every message so users can grep their log for this mod. */
+    private static final String TAG = "[modpackupdater]";
 
     private static final String PLAN_FILE = "update-plan.json";
     private static final String MODS_DIR = "mods";
@@ -58,7 +60,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
             applyPendingUpdate(resolveGameDirectory(context));
         } catch (Throwable t) {
             // Never let an update problem take the game down: log and continue with the old jars.
-            LOGGER.error("ModpackUpdater early service failed; starting without applying updates", t);
+            LOGGER.error("{} early service failed; starting without applying updates", TAG, t);
         }
     }
 
@@ -69,7 +71,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                 return fromLaunchContext.get();
             }
         } catch (Throwable t) {
-            LOGGER.warn("Could not read the game directory from the launch context", t);
+            LOGGER.warn("{} could not read the game directory from the launch context", TAG, t);
         }
         return Path.of(System.getProperty("user.dir", "."));
     }
@@ -84,7 +86,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
         List<Entry> entries = readPlan(planFile);
         if (entries == null) {
             // Corrupt or unreadable plan: leave it alone and let the game start normally.
-            LOGGER.warn("Ignoring unreadable update plan {}", planFile);
+            LOGGER.warn("{} ignoring unreadable update plan {}", TAG, planFile);
             return;
         }
         if (entries.isEmpty()) {
@@ -101,11 +103,14 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
             allApplied &= applyEntry(entry, modsDir, stagingDir, backupDir);
         }
 
+        // Leave no empty folder behind once everything has been moved out of it.
+        deleteIfEmpty(stagingDir);
+
         if (allApplied) {
             deleteQuietly(planFile);
-            LOGGER.info("Applied {} mod update(s) from {}", entries.size(), PLAN_FILE);
+            LOGGER.info("{} applied {} mod update(s) from {}", TAG, entries.size(), PLAN_FILE);
         } else {
-            LOGGER.warn("Some updates could not be applied; keeping {} for the next launch", planFile);
+            LOGGER.warn("{} some updates could not be applied; keeping {} for the next launch", TAG, planFile);
         }
     }
 
@@ -113,7 +118,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
     private static boolean applyEntry(Entry entry, Path modsDir, Path stagingDir, Path backupDir) {
         try {
             if (!isSafeFileName(entry.oldFile()) || !isSafeFileName(entry.newFile())) {
-                LOGGER.error("Refusing plan entry with an unsafe file name: {}", entry);
+                LOGGER.error("{} refusing plan entry with an unsafe file name: {}", TAG, entry);
                 return true; // drop it, retrying will not help
             }
 
@@ -122,7 +127,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
             Path backupJar = backupDir.resolve(entry.oldFile());
 
             if (!Files.isRegularFile(stagedJar)) {
-                LOGGER.warn("Staged jar {} is missing; skipping {}", stagedJar, entry);
+                LOGGER.warn("{} staged jar {} is missing; skipping {}", TAG, stagedJar, entry);
                 return false; // keep the entry so a later download can still apply it
             }
 
@@ -131,14 +136,14 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
 
             if (Files.isRegularFile(oldJar)) {
                 Files.move(oldJar, backupJar, StandardCopyOption.REPLACE_EXISTING);
-                LOGGER.debug("Backed up {} to {}", entry.oldFile(), backupJar);
+                LOGGER.debug("{} backed up {} to {}", TAG, entry.oldFile(), backupJar);
             }
 
             Files.move(stagedJar, oldJar, StandardCopyOption.REPLACE_EXISTING);
-            LOGGER.info("Replaced {} with staged {}", entry.oldFile(), entry.newFile());
+            LOGGER.info("{} replaced {} with staged {}", TAG, entry.oldFile(), entry.newFile());
             return true;
         } catch (Exception e) {
-            LOGGER.error("apply update failed for {}", entry, e);
+            LOGGER.error("{} apply update failed for {}", TAG, entry, e);
             return false;
         }
     }
@@ -166,14 +171,14 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                 String oldFile = stringField(object, "oldFile");
                 String newFile = stringField(object, "newFile");
                 if (oldFile == null || newFile == null) {
-                    LOGGER.warn("Skipping malformed plan entry: {}", object);
+                    LOGGER.warn("{} skipping malformed plan entry: {}", TAG, object);
                     continue;
                 }
                 entries.add(new Entry(oldFile, newFile));
             }
             return entries;
         } catch (IOException | RuntimeException e) {
-            LOGGER.warn("Could not read update plan {}", planFile, e);
+            LOGGER.warn("{} could not read update plan {}", TAG, planFile, e);
             return null;
         }
     }
@@ -200,7 +205,26 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
         try {
             Files.deleteIfExists(path);
         } catch (IOException e) {
-            LOGGER.warn("Could not delete {}", path, e);
+            LOGGER.warn("{} could not delete {}", TAG, path, e);
+        }
+    }
+
+    /** Removes {@code dir} when it exists and holds no entries; an in-use folder is left alone. */
+    private static void deleteIfEmpty(Path dir) {
+        try {
+            if (!Files.isDirectory(dir)) {
+                return;
+            }
+            try (var entries = Files.list(dir)) {
+                if (entries.findAny().isPresent()) {
+                    LOGGER.debug("{} staging folder {} still has content, keeping it", TAG, dir);
+                    return;
+                }
+            }
+            Files.delete(dir);
+            LOGGER.info("{} removed empty staging folder {}", TAG, dir);
+        } catch (IOException e) {
+            LOGGER.warn("{} could not remove the staging folder {}", TAG, dir, e);
         }
     }
 

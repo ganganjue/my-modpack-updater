@@ -10,6 +10,7 @@
   "gui.modpackupdater.button.retry": "Retry",
   "gui.modpackupdater.button.uptodate": "Up to date",
   "gui.modpackupdater.button.update_all": "Update all",
+  "gui.modpackupdater.button.recheck": "Check again",
   "gui.modpackupdater.button.close": "Close",
   "gui.modpackupdater.hint.pending": "Restart the game to apply",
   "gui.modpackupdater.summary.downloading": "Downloading updates...",

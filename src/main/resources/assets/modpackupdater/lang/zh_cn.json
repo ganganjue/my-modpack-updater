@@ -10,6 +10,7 @@
   "gui.modpackupdater.button.retry": "重试",
   "gui.modpackupdater.button.uptodate": "已是最新",
   "gui.modpackupdater.button.update_all": "全部更新",
+  "gui.modpackupdater.button.recheck": "重新检查",
   "gui.modpackupdater.button.close": "关闭",
   "gui.modpackupdater.hint.pending": "需要重启游戏才能生效",
   "gui.modpackupdater.summary.downloading": "正在下载更新...",
