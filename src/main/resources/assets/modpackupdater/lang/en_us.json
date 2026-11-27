@@ -1,4 +1,13 @@
 {
   "gui.modpackupdater.update_button": "Modpack Update",
-  "gui.modpackupdater.update_screen.title": "Modpack Update"
+  "gui.modpackupdater.update_screen.title": "Modpack Update",
+  "gui.modpackupdater.checking": "Checking for updates...",
+  "gui.modpackupdater.button.update": "Update",
+  "gui.modpackupdater.button.downloading": "Downloading...",
+  "gui.modpackupdater.button.pending": "Downloaded",
+  "gui.modpackupdater.button.retry": "Retry",
+  "gui.modpackupdater.button.uptodate": "Up to date",
+  "gui.modpackupdater.button.update_all": "Update all",
+  "gui.modpackupdater.button.close": "Close",
+  "gui.modpackupdater.hint.pending": "Restart the game to apply"
 }

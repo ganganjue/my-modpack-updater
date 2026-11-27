@@ -1,4 +1,13 @@
 {
   "gui.modpackupdater.update_button": "整合包更新",
-  "gui.modpackupdater.update_screen.title": "整合包更新"
+  "gui.modpackupdater.update_screen.title": "整合包更新",
+  "gui.modpackupdater.checking": "正在检查更新...",
+  "gui.modpackupdater.button.update": "更新",
+  "gui.modpackupdater.button.downloading": "下载中...",
+  "gui.modpackupdater.button.pending": "已下载",
+  "gui.modpackupdater.button.retry": "重试",
+  "gui.modpackupdater.button.uptodate": "已是最新",
+  "gui.modpackupdater.button.update_all": "全部更新",
+  "gui.modpackupdater.button.close": "关闭",
+  "gui.modpackupdater.hint.pending": "需要重启游戏才能生效"
 }
