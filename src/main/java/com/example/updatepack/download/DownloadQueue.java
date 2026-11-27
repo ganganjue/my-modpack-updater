@@ -35,7 +35,9 @@ import com.mojang.logging.LogUtils;
  * {@code callbackExecutor}, which the client passes as {@code Minecraft.getInstance()}, so touching
  * widgets from a callback is safe.</p>
  *
- * <p>Only jars that need work are queued, the staging directory is the sole write target, and
+ * <p>The queue belongs to the game session, not to a screen: transfers keep running after the
+ * update screen is closed and are only stopped when the game exits (the threads are daemons).
+ * Only jars that need work are queued, the staging directory is the sole write target, and
  * {@code mods/} is never touched.</p>
  */
 public final class DownloadQueue {
@@ -120,14 +122,6 @@ public final class DownloadQueue {
 
     public boolean isBatchRunning() {
         return this.batchRunning.get();
-    }
-
-    /** Lets in-flight transfers finish, then releases the worker threads. Idempotent. */
-    public void shutdown() {
-        if (!this.pool.isShutdown()) {
-            this.pool.shutdown();
-            LOGGER.debug("Download queue shut down");
-        }
     }
 
     private CompletableFuture<Void> enqueue(List<ModUpdateItem> items, StagingManager staging,

@@ -1,19 +1,16 @@
 package com.example.updatepack.client.ui;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
 import javax.annotation.Nullable;
 
 import com.example.updatepack.Updatepack;
 import com.example.updatepack.client.UpdateCheck;
+import com.example.updatepack.client.UpdateSession;
 import com.example.updatepack.download.DownloadProgress;
-import com.example.updatepack.download.DownloadQueue;
 import com.example.updatepack.download.StagingManager;
 import com.example.updatepack.network.GitHubMirror;
 import com.example.updatepack.network.Manifest;
@@ -37,26 +34,27 @@ import net.minecraft.network.chat.Component;
 /**
  * Modpack update screen.
  *
- * <p>Checks the latest GitHub release, compares it against the jars installed in {@code mods/} and
- * stages the selected downloads. {@code mods/} is never written here: the staged jars plus
- * {@code update-plan.json} are applied by the early service on the next launch.</p>
+ * <p>All state lives in {@link UpdateSession}, so closing this screen neither interrupts downloads
+ * nor loses their progress; reopening it simply renders what is already happening. {@code mods/} is
+ * never written here: the staged jars plus {@code update-plan.json} are applied by the early
+ * service on the next launch.</p>
  */
 public class UpdatepackScreen extends Screen {
     private static final Component TITLE = Component.translatable("gui.updatepack.update_screen.title");
     private static final Component CHECKING = Component.translatable("gui.updatepack.checking");
-    private static final Component SUMMARY_UP_TO_DATE = Component.translatable("gui.updatepack.summary.up_to_date");
-    private static final Component SOURCE_LIVE = Component.translatable("gui.updatepack.source.live");
-    private static final Component SOURCE_CACHED_LONG = Component.translatable("gui.updatepack.source.cached_long");
-    private static final Component BUTTON_REFRESH = Component.translatable("gui.updatepack.button.refresh");
     private static final Component FETCH_FAILED = Component.translatable("gui.updatepack.error.fetch");
     private static final Component PENDING_HINT = Component.translatable("gui.updatepack.hint.pending");
     private static final Component SUMMARY_DOWNLOADING = Component.translatable("gui.updatepack.summary.downloading");
     private static final Component SUMMARY_ALL_PENDING = Component.translatable("gui.updatepack.summary.all_pending");
     private static final Component SUMMARY_PARTIAL_FAILED = Component.translatable("gui.updatepack.summary.partial_failed");
+    private static final Component SUMMARY_UP_TO_DATE = Component.translatable("gui.updatepack.summary.up_to_date");
     private static final Component BUTTON_UPDATE_ALL = Component.translatable("gui.updatepack.button.update_all");
     private static final Component BUTTON_RECHECK = Component.translatable("gui.updatepack.button.recheck");
     private static final Component BUTTON_PROBE = Component.translatable("gui.updatepack.button.probe");
+    private static final Component BUTTON_REFRESH = Component.translatable("gui.updatepack.button.refresh");
     private static final Component MIRROR_PROBING = Component.translatable("gui.updatepack.mirror.probing");
+    private static final Component SOURCE_LIVE = Component.translatable("gui.updatepack.source.live");
+    private static final Component SOURCE_CACHED_LONG = Component.translatable("gui.updatepack.source.cached_long");
 
     private static final int TITLE_Y = 18;
     private static final int SUMMARY_Y = 34;
@@ -68,26 +66,19 @@ public class UpdatepackScreen extends Screen {
     private static final int ROW_BUTTON_WIDTH = 90;
     private static final int BUTTON_HEIGHT = 20;
 
-
     private static final int TEXT_COLOR = 0xFFFFFFFF;
     private static final int SUBTLE_TEXT_COLOR = 0xFFA0A0A0;
     private static final int ERROR_TEXT_COLOR = 0xFFFF6B6B;
 
     private final StagingManager stagingManager = new StagingManager();
     private final UpdatePlanStore planStore = new UpdatePlanStore();
-    private final DownloadQueue downloadQueue = new DownloadQueue(Minecraft.getInstance());
     private final ManifestCache manifestCache = new ManifestCache();
 
-    /** Keyed by file name, so a row keeps its state across window resizes. */
-    private final Map<String, ModUpdateItem> items = new LinkedHashMap<>();
-    /** Live transfer progress per file name, cleared as soon as a row leaves DOWNLOADING. */
-    private final Map<String, DownloadProgress> progressByFile = new ConcurrentHashMap<>();
-    private Component stateSummary = CHECKING;
     /** Guards the cache/fetch kick-off in {@link #init()}, which also runs on window resize. */
     private boolean started;
-    private boolean fetchFailed;
-    /** True while a manifest request is in flight; the refresh button is disabled meanwhile. */
     private boolean refreshing;
+    private boolean fetchFailed;
+    private boolean probing;
     /** Epoch millis of the fetch the currently displayed rows came from; null when unknown. */
     @Nullable
     private Long fetchedAt;
@@ -97,13 +88,13 @@ public class UpdatepackScreen extends Screen {
     private GitHubMirror selectedMirror = GitHubMirror.DIRECT;
     @Nullable
     private MirrorProbe.Result selectedResult;
-    private boolean probing;
+    /** File names the list widget currently shows, so it is only rebuilt when the set changes. */
+    @Nullable
+    private List<String> renderedFiles;
     @Nullable
     private ModList modList;
     @Nullable
     private Button primaryButton;
-    @Nullable
-    private Button probeButton;
     @Nullable
     private Button refreshButton;
 
@@ -128,26 +119,269 @@ public class UpdatepackScreen extends Screen {
                         button -> this.onClose())
                 .bounds(this.width / 2 + 4, footerY, 120, BUTTON_HEIGHT)
                 .build());
-        this.probeButton = this.addRenderableWidget(Button.builder(BUTTON_PROBE, button -> this.probeMirrors())
+        this.addRenderableWidget(Button.builder(BUTTON_PROBE, button -> this.probeMirrors())
                 .bounds(8, footerY, 56, BUTTON_HEIGHT)
                 .build());
         this.refreshButton = this.addRenderableWidget(Button.builder(BUTTON_REFRESH, button -> this.refreshManifest())
                 .bounds(this.width - 64, footerY, 56, BUTTON_HEIGHT)
                 .build());
-        this.refreshButton.active = !this.refreshing;
 
-        this.downloadQueue.setProgressSink(this.progressByFile::put);
-        this.rebuild();
-        this.refreshPrimaryButton();
-        this.loadCachedOrRefresh();
+        // The queue is a session singleton; wiring the sink here is idempotent.
+        UpdateSession.queue().setProgressSink(UpdateSession::putProgress);
+        this.syncWidgetState();
+        this.startLoading();
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        // Everything is derived from the session, so one sync before drawing keeps the widgets in
+        // step with downloads that progressed while this screen was closed.
+        this.syncWidgetState();
         super.render(graphics, mouseX, mouseY, partialTick);
+
         graphics.drawCenteredString(this.font, this.title, this.width / 2, TITLE_Y, TEXT_COLOR);
-        graphics.drawCenteredString(this.font, this.stateSummary, this.width / 2, SUMMARY_Y, SUBTLE_TEXT_COLOR);
+        graphics.drawCenteredString(this.font, this.summaryComponent(), this.width / 2, SUMMARY_Y, SUBTLE_TEXT_COLOR);
         this.renderSourceLine(graphics);
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+
+    /* ------------------------------------------------------------------ loading */
+
+    /**
+     * Paints whatever the disk cache holds, then adopts the result of the start-up check.
+     *
+     * <p>The check runs once per game launch from the main menu, so opening this screen does not
+     * cost a request; the refresh button is the only thing that forces a new one.</p>
+     */
+    private void startLoading() {
+        if (this.started) {
+            return;
+        }
+        this.started = true;
+
+        ManifestCache.Snapshot snapshot = this.manifestCache.load(UpdateCheck.OWNER, UpdateCheck.REPO);
+        if (snapshot != null) {
+            this.fetchedAt = snapshot.fetchedAt();
+            this.applyManifest(snapshot.manifest());
+        }
+        UpdateCheck.ensure().thenAcceptAsync(this::acceptCheckResult, Minecraft.getInstance());
+    }
+
+    /** Fetches a fresh manifest; only the refresh button and the retry affordance call this. */
+    private void refreshManifest() {
+        if (this.refreshing) {
+            return;
+        }
+        this.refreshing = true;
+        this.fetchFailed = false;
+        UpdateCheck.refresh().thenAcceptAsync(result -> {
+            this.refreshing = false;
+            this.acceptCheckResult(result);
+        }, Minecraft.getInstance());
+    }
+
+    private void acceptCheckResult(@Nullable UpdateCheck.Result result) {
+        if (result == null) {
+            return;
+        }
+        if (result.failed() || result.manifest() == null) {
+            // Keep whatever rows we already show (usually from the cache) so they stay readable.
+            this.fetchFailed = true;
+            return;
+        }
+        this.fetchedAt = result.checkedAt();
+        this.fetchFailed = false;
+        this.applyManifest(result.manifest());
+    }
+
+    /** Scans {@code mods/} off the client thread, then hands the rows to the session. */
+    private void applyManifest(Manifest manifest) {
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return LocalModsScanner.scan();
+            } catch (RuntimeException e) {
+                Updatepack.LOGGER.warn("Could not scan the mods folder; every version is unknown", e);
+                return LocalModsScanner.Index.EMPTY;
+            }
+        }).thenAcceptAsync(localMods -> {
+            UpdateSession.merge(this.toItems(manifest, localMods));
+            this.probeTargetUrl = firstDownloadUrl(manifest);
+            this.fetchFailed = false;
+            this.probeMirrors();
+        }, Minecraft.getInstance());
+    }
+
+    /** First usable asset URL, used as the mirror speed probe target. */
+    @Nullable
+    private static String firstDownloadUrl(Manifest manifest) {
+        for (ManifestMod mod : manifest.mods()) {
+            if (mod.downloadUrl() != null && !mod.downloadUrl().isBlank()) {
+                return mod.downloadUrl();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Joins manifest entries with the installed versions.
+     *
+     * <p>An unreadable local version stays {@code unknown} and therefore counts as updatable: a
+     * missing version must never hide an update.</p>
+     */
+    private List<ModUpdateItem> toItems(Manifest manifest, LocalModsScanner.Index localMods) {
+        List<ModUpdateItem> result = new ArrayList<>(manifest.mods().size());
+        for (ManifestMod mod : manifest.mods()) {
+            String localVersion = localMods.versionOf(mod.modId(), mod.fileName());
+            UpdateStatus status = ManifestStatus.needsUpdate(localVersion, mod.remoteVersion())
+                    ? UpdateStatus.UPDATABLE
+                    : UpdateStatus.UP_TO_DATE;
+            result.add(new ModUpdateItem(
+                    mod.fileName(),
+                    mod.modId(),
+                    localVersion,
+                    mod.remoteVersion(),
+                    mod.downloadUrl(),
+                    mod.sha256(),
+                    status,
+                    null));
+        }
+        return List.copyOf(result);
+    }
+
+    /* ------------------------------------------------------------------ actions */
+
+    private void onPrimaryPressed() {
+        if (this.fetchFailed) {
+            this.refreshManifest();
+        } else {
+            this.startBatch();
+        }
+    }
+
+    /** Single row button: stages exactly one jar through the session queue. */
+    private void startDownload(String fileName) {
+        ModUpdateItem item = UpdateSession.item(fileName);
+        if (item == null || !item.status().actionable()) {
+            return;
+        }
+        ModUpdateItem downloading = item.withStatus(UpdateStatus.DOWNLOADING, null);
+        UpdateSession.putItem(downloading);
+        UpdateSession.queue().submitOne(downloading, this.stagingManager, this.planStore, UpdateSession::putItem);
+    }
+
+    /** "Update all": every updatable row goes to the queue, which keeps three transfers in flight. */
+    private void startBatch() {
+        List<ModUpdateItem> candidates = UpdateSession.items().stream()
+                .filter(item -> item.status() == UpdateStatus.UPDATABLE)
+                .toList();
+        if (candidates.isEmpty() || UpdateSession.queue().isBatchRunning()) {
+            return;
+        }
+        // Mark everything first so the button cannot be clicked again while the batch runs.
+        for (ModUpdateItem candidate : candidates) {
+            UpdateSession.putItem(candidate.withStatus(UpdateStatus.DOWNLOADING, null));
+        }
+        UpdateSession.queue().submitAll(candidates, this.stagingManager, this.planStore, UpdateSession::putItem);
+    }
+
+    /**
+     * Measures every GitHub source (direct + mirrors) and keeps the fastest for downloads.
+     *
+     * <p>Runs entirely off the client thread; the result is applied back on it. When nothing
+     * answers, downloads stay on the direct connection.</p>
+     */
+    private void probeMirrors() {
+        String target = this.probeTargetUrl;
+        if (target == null || target.isBlank() || this.probing) {
+            return;
+        }
+        this.probing = true;
+        MirrorProbe.probeAll(GitHubMirror.DEFAULTS, target).thenAcceptAsync(results -> {
+            this.probing = false;
+            MirrorProbe.Result best = MirrorProbe.fastest(results);
+            if (best == null) {
+                this.selectedMirror = GitHubMirror.DIRECT;
+                this.selectedResult = null;
+                Updatepack.LOGGER.warn("No GitHub source answered the speed probe; staying on the direct connection");
+            } else {
+                this.selectedMirror = best.mirror();
+                this.selectedResult = best;
+                Updatepack.LOGGER.info("Fastest GitHub source: {} ({} ms)", best.mirror().label(), best.millis());
+            }
+            UpdateSession.queue().setMirror(this.selectedMirror);
+        }, Minecraft.getInstance());
+    }
+
+    /* ------------------------------------------------------------------ view state */
+
+    /** Keeps the list and the footer buttons in step with the session. */
+    private void syncWidgetState() {
+        List<String> fileNames = UpdateSession.fileNames();
+        if (this.renderedFiles == null || !this.renderedFiles.equals(fileNames)) {
+            this.renderedFiles = fileNames;
+            if (this.modList != null) {
+                this.modList.setItems(fileNames);
+            }
+        }
+
+        if (this.primaryButton != null) {
+            if (this.fetchFailed) {
+                this.primaryButton.setMessage(BUTTON_RECHECK);
+                this.primaryButton.active = true;
+            } else {
+                boolean anyUpdatable = UpdateSession.items().stream()
+                        .anyMatch(item -> item.status() == UpdateStatus.UPDATABLE);
+                this.primaryButton.setMessage(BUTTON_UPDATE_ALL);
+                this.primaryButton.active = anyUpdatable && !UpdateSession.queue().isBatchRunning();
+            }
+        }
+        if (this.refreshButton != null) {
+            this.refreshButton.active = !this.refreshing;
+        }
+    }
+
+    private Component summaryComponent() {
+        if (this.fetchFailed) {
+            return FETCH_FAILED;
+        }
+
+        List<ModUpdateItem> items = UpdateSession.items();
+        if (this.refreshing && items.isEmpty()) {
+            return CHECKING;
+        }
+
+        int updatable = 0;
+        boolean downloading = false;
+        boolean failed = false;
+        boolean pendingRestart = false;
+        for (ModUpdateItem item : items) {
+            switch (item.status()) {
+                case DOWNLOADING -> downloading = true;
+                case FAILED -> failed = true;
+                case UPDATABLE -> updatable++;
+                case PENDING_RESTART -> pendingRestart = true;
+                default -> {
+                }
+            }
+        }
+
+        if (downloading) {
+            return SUMMARY_DOWNLOADING;
+        }
+        if (failed) {
+            return SUMMARY_PARTIAL_FAILED;
+        }
+        if (pendingRestart && updatable == 0) {
+            return SUMMARY_ALL_PENDING;
+        }
+        if (updatable > 0) {
+            return Component.translatable("gui.updatepack.summary.updates_found", String.valueOf(updatable));
+        }
+        return SUMMARY_UP_TO_DATE;
     }
 
     /** Shows how old the data is and which GitHub source the next download will use. */
@@ -186,275 +420,6 @@ public class UpdatepackScreen extends Screen {
         return SOURCE_CACHED_LONG;
     }
 
-    @Override
-    public boolean isPauseScreen() {
-        return false;
-    }
-
-    @Override
-    public void onClose() {
-        this.downloadQueue.shutdown();
-        super.onClose();
-    }
-
-    @Override
-    public void removed() {
-        super.removed();
-        // Covers screens replaced programmatically, which never go through onClose(). shutdown()
-        // is idempotent, so calling it from both places is safe.
-        this.downloadQueue.shutdown();
-    }
-
-    /**
-     * Paints whatever the disk cache holds, then adopts the result of the start-up check.
-     *
-     * <p>The check itself runs once per game launch from the main menu, so opening this screen does
-     * not cost a request; the refresh button is the only thing that forces a new one.</p>
-     */
-    private void loadCachedOrRefresh() {
-        if (this.started) {
-            return;
-        }
-        this.started = true;
-
-        ManifestCache.Snapshot snapshot = this.manifestCache.load(UpdateCheck.OWNER, UpdateCheck.REPO);
-        if (snapshot != null) {
-            this.fetchedAt = snapshot.fetchedAt();
-            this.applyManifest(snapshot.manifest());
-        }
-
-        UpdateCheck.ensure().thenAcceptAsync(this::acceptCheckResult, Minecraft.getInstance());
-    }
-
-    /** Fetches a fresh manifest; only the refresh button and the retry affordance call this. */
-    private void refreshManifest() {
-        if (this.refreshing) {
-            return;
-        }
-        this.refreshing = true;
-        this.fetchFailed = false;
-        this.stateSummary = CHECKING;
-        if (this.refreshButton != null) {
-            this.refreshButton.active = false;
-        }
-        this.refreshPrimaryButton();
-
-        UpdateCheck.refresh().thenAcceptAsync(result -> {
-            this.refreshing = false;
-            if (this.refreshButton != null) {
-                this.refreshButton.active = true;
-            }
-            this.acceptCheckResult(result);
-        }, Minecraft.getInstance());
-    }
-
-    /** Applies a finished check: either fills the list or shows the failure state. */
-    private void acceptCheckResult(@Nullable UpdateCheck.Result result) {
-        if (result == null) {
-            return;
-        }
-        if (result.failed() || result.manifest() == null) {
-            // Keep whatever rows we already show (usually from the cache) so the player can still
-            // read them; the primary button turns into the retry affordance.
-            this.fetchFailed = true;
-            this.stateSummary = FETCH_FAILED;
-            if (this.items.isEmpty()) {
-                this.rebuild();
-            }
-            this.refreshPrimaryButton();
-            return;
-        }
-        this.fetchedAt = result.checkedAt();
-        this.applyManifest(result.manifest());
-    }
-
-    /** Scans {@code mods/} off the client thread, then fills the list on it. */
-    private void applyManifest(Manifest manifest) {
-        CompletableFuture.supplyAsync(() -> {
-            try {
-                return LocalModsScanner.scan();
-            } catch (RuntimeException e) {
-                Updatepack.LOGGER.warn("Could not scan the mods folder; every version is unknown", e);
-                return LocalModsScanner.Index.EMPTY;
-            }
-        }).thenAcceptAsync(localMods -> {
-            this.probeTargetUrl = firstDownloadUrl(manifest);
-            this.items.clear();
-            for (ModUpdateItem item : this.toItems(manifest, localMods)) {
-                this.items.put(item.fileName(), item);
-            }
-            this.fetchFailed = false;
-            this.rebuild();
-            this.updateSummary();
-            this.refreshPrimaryButton();
-            this.probeMirrors();
-        }, Minecraft.getInstance());
-    }
-
-    /** First usable asset URL, used as the mirror speed probe target. */
-    @Nullable
-    private static String firstDownloadUrl(Manifest manifest) {
-        for (ManifestMod mod : manifest.mods()) {
-            if (mod.downloadUrl() != null && !mod.downloadUrl().isBlank()) {
-                return mod.downloadUrl();
-            }
-        }
-        return null;
-    }
-
-    /** Replaces the list content from {@link #items}; safe to call repeatedly. */
-    private void rebuild() {
-        if (this.modList != null) {
-            this.modList.setItems(List.copyOf(this.items.values()));
-        }
-    }
-
-    /**
-     * Joins manifest entries with the installed versions.
-     *
-     * <p>An unreadable local version stays {@code unknown} and therefore counts as updatable: a
-     * missing version must never hide an update.</p>
-     */
-    private List<ModUpdateItem> toItems(Manifest manifest, LocalModsScanner.Index localMods) {
-        List<ModUpdateItem> result = new ArrayList<>(manifest.mods().size());
-        for (ManifestMod mod : manifest.mods()) {
-            String localVersion = localMods.versionOf(mod.modId(), mod.fileName());
-            UpdateStatus status = ManifestStatus.needsUpdate(localVersion, mod.remoteVersion())
-                    ? UpdateStatus.UPDATABLE
-                    : UpdateStatus.UP_TO_DATE;
-            result.add(new ModUpdateItem(
-                    mod.fileName(),
-                    mod.modId(),
-                    localVersion,
-                    mod.remoteVersion(),
-                    mod.downloadUrl(),
-                    mod.sha256(),
-                    status,
-                    null));
-        }
-        return List.copyOf(result);
-    }
-
-    private void onPrimaryPressed() {
-        if (this.fetchFailed) {
-            this.refreshManifest();
-        } else {
-            this.startBatch();
-        }
-    }
-
-    /** Single row button: stages exactly one jar through the same queue. */
-    private void startDownload(ModUpdateItem item) {
-        if (!item.status().actionable()) {
-            return;
-        }
-        ModUpdateItem downloading = item.withStatus(UpdateStatus.DOWNLOADING, null);
-        this.progressByFile.remove(item.fileName());
-        this.putItem(downloading);
-        this.downloadQueue.submitOne(downloading, this.stagingManager, this.planStore, this::putItem);
-    }
-
-    /**
-     * "Update all": every {@link UpdateStatus#UPDATABLE} row goes to the queue at once, while the
-     * queue keeps at most {@link DownloadQueue#MAX_CONCURRENT_DOWNLOADS} transfers in flight. Rows
-     * that are up to date or already pending a restart are skipped by the status filter.
-     */
-    private void startBatch() {
-        List<ModUpdateItem> candidates = this.items.values().stream()
-                .filter(item -> item.status() == UpdateStatus.UPDATABLE)
-                .toList();
-        if (candidates.isEmpty() || this.downloadQueue.isBatchRunning()) {
-            this.refreshPrimaryButton();
-            return;
-        }
-
-        this.stateSummary = SUMMARY_DOWNLOADING;
-        // Mark everything first so the button cannot be clicked again while the batch runs.
-        for (ModUpdateItem candidate : candidates) {
-            this.progressByFile.remove(candidate.fileName());
-            this.putItem(candidate.withStatus(UpdateStatus.DOWNLOADING, null));
-        }
-
-        this.downloadQueue.submitAll(candidates, this.stagingManager, this.planStore, this::putItem)
-                .thenAcceptAsync(ignored -> this.refreshPrimaryButton(), Minecraft.getInstance());
-    }
-
-    /**
-     * Measures every GitHub source (direct + mirrors) and keeps the fastest for downloads.
-     *
-     * <p>Runs entirely off the client thread; the result is applied back on it. When nothing
-     * answers, downloads stay on the direct connection.</p>
-     */
-    private void probeMirrors() {
-        String target = this.probeTargetUrl;
-        if (target == null || target.isBlank() || this.probing) {
-            return;
-        }
-        this.probing = true;
-        MirrorProbe.probeAll(GitHubMirror.DEFAULTS, target).thenAcceptAsync(results -> {
-            this.probing = false;
-            MirrorProbe.Result best = MirrorProbe.fastest(results);
-            if (best == null) {
-                this.selectedMirror = GitHubMirror.DIRECT;
-                this.selectedResult = null;
-                Updatepack.LOGGER.warn("No GitHub source answered the speed probe; staying on the direct connection");
-            } else {
-                this.selectedMirror = best.mirror();
-                this.selectedResult = best;
-                Updatepack.LOGGER.info("Fastest GitHub source: {} ({} ms)", best.mirror().label(), best.millis());
-            }
-            this.downloadQueue.setMirror(this.selectedMirror);
-        }, Minecraft.getInstance());
-    }
-
-    /** Stores the new state, refreshes the visible row, the summary and the footer button. */
-    private void putItem(ModUpdateItem item) {
-        if (item.status() != UpdateStatus.DOWNLOADING) {
-            this.progressByFile.remove(item.fileName());
-        }
-        this.items.put(item.fileName(), item);
-        if (this.modList != null) {
-            this.modList.updateItem(item);
-        }
-        this.updateSummary();
-        this.refreshPrimaryButton();
-    }
-
-    /** @return the live transfer progress of a row, or {@code null} when it is not downloading. */
-    @Nullable
-    DownloadProgress progressOf(String fileName) {
-        return this.progressByFile.get(fileName);
-    }
-
-    private void updateSummary() {
-        int updatable = 0;
-        boolean downloading = false;
-        boolean failed = false;
-        boolean pendingRestart = false;
-        for (ModUpdateItem item : this.items.values()) {
-            switch (item.status()) {
-                case DOWNLOADING -> downloading = true;
-                case FAILED -> failed = true;
-                case UPDATABLE -> updatable++;
-                case PENDING_RESTART -> pendingRestart = true;
-                default -> {
-                }
-            }
-        }
-
-        if (downloading) {
-            this.stateSummary = SUMMARY_DOWNLOADING;
-        } else if (failed) {
-            this.stateSummary = SUMMARY_PARTIAL_FAILED;
-        } else if (pendingRestart && updatable == 0) {
-            this.stateSummary = SUMMARY_ALL_PENDING;
-        } else if (updatable > 0) {
-            this.stateSummary = Component.translatable("gui.updatepack.summary.updates_found", String.valueOf(updatable));
-        } else {
-            this.stateSummary = SUMMARY_UP_TO_DATE;
-        }
-    }
-
     private static String formatSpeed(double bytesPerSecond) {
         if (bytesPerSecond <= 0.0) {
             return "-";
@@ -466,24 +431,9 @@ public class UpdatepackScreen extends Screen {
         return String.format(Locale.ROOT, "%.0f KB/s", kilobytes);
     }
 
-    private void refreshPrimaryButton() {
-        if (this.primaryButton == null) {
-            return;
-        }
-        if (this.fetchFailed) {
-            this.primaryButton.setMessage(BUTTON_RECHECK);
-            this.primaryButton.active = true;
-            return;
-        }
-        this.primaryButton.setMessage(BUTTON_UPDATE_ALL);
-        boolean anyUpdatable = this.items.values().stream()
-                .anyMatch(item -> item.status() == UpdateStatus.UPDATABLE);
-        this.primaryButton.active = anyUpdatable && !this.downloadQueue.isBatchRunning();
-    }
-
     /**
-     * Scrolling list of mod rows. Entries own their button instance; the button is created once
-     * and only repositioned while rendering, never rebuilt per frame.
+     * Scrolling list of mod rows. Rows render straight from the session, so downloads that finished
+     * or progressed while the screen was closed show up correctly on the first frame.
      */
     private static class ModList extends ContainerObjectSelectionList<ModList.Entry> {
         private final UpdatepackScreen owner;
@@ -498,82 +448,63 @@ public class UpdatepackScreen extends Screen {
             return Math.min(this.width - 40, ROW_MAX_WIDTH);
         }
 
-        /** Clears and refills the list; calling it twice yields the same visible rows. */
-        void setItems(List<ModUpdateItem> items) {
+        /** Rebuilds the rows for the given file names, in the order of the session map. */
+        void setItems(List<String> fileNames) {
             // clearEntries/addEntry are protected in AbstractSelectionList, hence this wrapper.
             this.clearEntries();
-            for (ModUpdateItem item : items) {
-                this.addEntry(new Entry(this.owner, item));
+            for (String fileName : fileNames) {
+                this.addEntry(new Entry(this.owner, fileName));
             }
             this.setScrollAmount(0.0);
         }
 
-        /** Refreshes the row of {@code item} without rebuilding the list. */
-        void updateItem(ModUpdateItem item) {
-            for (int i = 0; i < this.getItemCount(); i++) {
-                Entry entry = this.getEntry(i);
-                if (entry.fileName().equals(item.fileName())) {
-                    entry.setItem(item);
-                    return;
-                }
-            }
-        }
-
         static class Entry extends ContainerObjectSelectionList.Entry<Entry> {
             private final UpdatepackScreen owner;
+            private final String fileName;
             private final Button actionButton;
-            private ModUpdateItem item;
 
-            Entry(UpdatepackScreen owner, ModUpdateItem item) {
+            Entry(UpdatepackScreen owner, String fileName) {
                 this.owner = owner;
-                this.item = item;
-                // Created once; only the message/active flag change afterwards.
-                this.actionButton = Button.builder(item.status().label(), button -> owner.startDownload(this.item))
+                this.fileName = fileName;
+                this.actionButton = Button.builder(
+                                Component.empty(),
+                                button -> owner.startDownload(this.fileName))
                         .size(ROW_BUTTON_WIDTH, BUTTON_HEIGHT)
                         .build();
-                this.applyStatusToButton();
-            }
-
-            String fileName() {
-                return this.item.fileName();
-            }
-
-            /** Single entry point for state changes, so the button never lags behind the model. */
-            void setItem(ModUpdateItem newItem) {
-                this.item = newItem;
-                this.applyStatusToButton();
-            }
-
-            private void applyStatusToButton() {
-                this.actionButton.setMessage(this.item.status().label());
-                this.actionButton.active = this.item.status().actionable();
             }
 
             @Override
             public void render(GuiGraphics graphics, int index, int top, int left, int width, int height,
                                int mouseX, int mouseY, boolean hovering, float partialTick) {
+                ModUpdateItem item = UpdateSession.item(this.fileName);
+                if (item == null) {
+                    return;
+                }
                 Font font = Minecraft.getInstance().font;
 
+                this.actionButton.setMessage(item.status().label());
+                this.actionButton.active = item.status().actionable();
+
                 int buttonX = left + width - ROW_BUTTON_WIDTH - 4;
-                Component versions = Component.literal(this.item.localVersion() + " \u2192 " + this.item.remoteVersion());
+                Component versions = Component.literal(item.localVersion() + " \u2192 " + item.remoteVersion());
                 int versionsX = Math.max(left + 4, buttonX - 8 - font.width(versions));
                 int fileNameMaxWidth = Math.max(20, versionsX - (left + 4) - 8);
 
-                graphics.drawString(font, font.plainSubstrByWidth(this.item.fileName(), fileNameMaxWidth),
+                graphics.drawString(font, font.plainSubstrByWidth(item.fileName(), fileNameMaxWidth),
                         left + 4, top + 4, TEXT_COLOR, false);
                 graphics.drawString(font, versions, versionsX, top + 4, SUBTLE_TEXT_COLOR, false);
 
-                DownloadProgress progress = this.item.status() == UpdateStatus.DOWNLOADING
-                        ? this.owner.progressOf(this.item.fileName())
+                DownloadProgress progress = item.status() == UpdateStatus.DOWNLOADING
+                        ? UpdateSession.progress(this.fileName)
                         : null;
                 if (progress != null) {
                     this.renderProgress(graphics, font, progress, left, top, width);
                 } else {
-                    Component secondLine = this.secondLine();
+                    Component secondLine = this.secondLine(item);
                     if (secondLine != null) {
                         // Truncated to the row: error messages can be arbitrarily long.
                         graphics.drawString(font, font.plainSubstrByWidth(secondLine.getString(), width - 8),
-                                left + 4, top + 18, this.secondLineColor(), false);
+                                left + 4, top + 18, this.secondLineColor(item), false);
                     }
                 }
 
@@ -602,19 +533,18 @@ public class UpdatepackScreen extends Screen {
             }
 
             @Nullable
-            private Component secondLine() {
-                if (this.item.status() == UpdateStatus.PENDING_RESTART) {
+            private Component secondLine(ModUpdateItem item) {
+                if (item.status() == UpdateStatus.PENDING_RESTART) {
                     return PENDING_HINT;
                 }
-                if (this.item.status() == UpdateStatus.FAILED && this.item.errorMsg() != null
-                        && !this.item.errorMsg().isEmpty()) {
-                    return Component.literal(this.item.errorMsg());
+                if (item.status() == UpdateStatus.FAILED && item.errorMsg() != null && !item.errorMsg().isEmpty()) {
+                    return Component.literal(item.errorMsg());
                 }
                 return null;
             }
 
-            private int secondLineColor() {
-                return this.item.status() == UpdateStatus.FAILED ? ERROR_TEXT_COLOR : SUBTLE_TEXT_COLOR;
+            private int secondLineColor(ModUpdateItem item) {
+                return item.status() == UpdateStatus.FAILED ? ERROR_TEXT_COLOR : SUBTLE_TEXT_COLOR;
             }
 
             @Override
