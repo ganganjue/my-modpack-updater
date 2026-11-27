@@ -25,5 +25,10 @@
   "gui.updatepack.source.cached": "缓存 %s 分钟前",
   "gui.updatepack.source.cached_long": "缓存超过 1 小时",
   "gui.updatepack.source.line": "%s · 下载源：%s · %s ms",
-  "gui.updatepack.source.line_plain": "下载源：%s · %s ms"
+  "gui.updatepack.source.line_plain": "下载源：%s · %s ms",
+  "gui.updatepack.main_menu.updates": "发现 %s 个整合包更新",
+  "gui.updatepack.main_menu.up_to_date": "整合包已是最新",
+  "gui.updatepack.main_menu.failed": "检查更新失败",
+  "gui.updatepack.toast.title": "整合包更新",
+  "gui.updatepack.toast.updates": "发现 %s 个可更新的模组，点击「整合包更新」查看"
 }

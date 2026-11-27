@@ -88,9 +88,4 @@ public final class ManifestCache {
             LOGGER.warn("Could not write the manifest cache {}", path, e);
         }
     }
-
-    /** @return how long ago the snapshot was taken, never negative. */
-    public static long ageMillis(Snapshot snapshot) {
-        return Math.max(0L, System.currentTimeMillis() - snapshot.fetchedAt());
-    }
 }

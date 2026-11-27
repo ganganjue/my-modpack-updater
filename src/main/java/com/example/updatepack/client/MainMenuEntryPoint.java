@@ -1,9 +1,12 @@
 package com.example.updatepack.client;
 
+import javax.annotation.Nullable;
+
 import com.example.updatepack.Updatepack;
 import com.example.updatepack.client.ui.UpdatepackScreen;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.events.GuiEventListener;
@@ -35,6 +38,17 @@ public final class MainMenuEntryPoint {
     private static final int ROW_GAP = 12;
     /** Widgets whose bottom edge is this close to the screen bottom are pinned bars (e.g. the copyright line). */
     private static final int BOTTOM_PINNED_MARGIN = 20;
+    /** Distance between our button and the "3 updates available" line below it. */
+    private static final int HINT_GAP = 4;
+
+    private static final int COLOR_UPDATES = 0xFFFFC85C;
+    private static final int COLOR_OK = 0xFF9AA0A6;
+    private static final int COLOR_ERROR = 0xFFFF6B6B;
+
+    /** Title screen the hint belongs to, and the y coordinate to draw it at. */
+    @Nullable
+    private static Screen hintScreen;
+    private static int hintY;
 
     private MainMenuEntryPoint() {}
 
@@ -49,15 +63,54 @@ public final class MainMenuEntryPoint {
             return;
         }
 
+        int rowY = findFreeRowY(screen);
         Button updateButton = Button.builder(
                 Component.translatable("gui.updatepack.update_button"),
                 button -> Minecraft.getInstance().setScreen(new UpdatepackScreen()))
-                .bounds(screen.width / 2 - BUTTON_WIDTH / 2, findFreeRowY(screen), BUTTON_WIDTH, BUTTON_HEIGHT)
+                .bounds(screen.width / 2 - BUTTON_WIDTH / 2, rowY, BUTTON_WIDTH, BUTTON_HEIGHT)
                 .build();
+
+        // Remember where to draw the update hint, then start the once-per-launch check.
+        hintScreen = screen;
+        hintY = rowY + BUTTON_HEIGHT + HINT_GAP;
+        UpdateCheck.ensure();
 
         // ScreenEvent.Init.Post#addListener wires the widget into children, renderables and
         // narratables, so the button is both drawn and clickable.
         event.addListener(updateButton);
+    }
+
+    /**
+     * Draws one line under our button telling the player whether anything needs updating.
+     *
+     * <p>Runs on the title screen only, and only once the start-up check produced a result.</p>
+     */
+    @SubscribeEvent
+    public static void onScreenRender(ScreenEvent.Render.Post event) {
+        if (event.getScreen() != hintScreen || FMLEnvironment.dist != Dist.CLIENT) {
+            return;
+        }
+        UpdateCheck.Result result = UpdateCheck.latest();
+        if (result == null) {
+            return;
+        }
+
+        Component line;
+        int color;
+        if (result.failed()) {
+            line = Component.translatable("gui.updatepack.main_menu.failed");
+            color = COLOR_ERROR;
+        } else if (result.updates() > 0) {
+            line = Component.translatable("gui.updatepack.main_menu.updates", String.valueOf(result.updates()));
+            color = COLOR_UPDATES;
+        } else {
+            line = Component.translatable("gui.updatepack.main_menu.up_to_date");
+            color = COLOR_OK;
+        }
+
+        GuiGraphics graphics = event.getGuiGraphics();
+        graphics.drawCenteredString(Minecraft.getInstance().font, line,
+                event.getScreen().width / 2, hintY, color);
     }
 
     /**

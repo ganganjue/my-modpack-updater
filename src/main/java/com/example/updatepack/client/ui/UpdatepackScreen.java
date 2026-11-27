@@ -3,7 +3,6 @@ package com.example.updatepack.client.ui;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -12,10 +11,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 
 import com.example.updatepack.Updatepack;
+import com.example.updatepack.client.UpdateCheck;
 import com.example.updatepack.download.DownloadProgress;
 import com.example.updatepack.download.DownloadQueue;
 import com.example.updatepack.download.StagingManager;
-import com.example.updatepack.network.GitHubClient;
 import com.example.updatepack.network.GitHubMirror;
 import com.example.updatepack.network.Manifest;
 import com.example.updatepack.network.ManifestMod;
@@ -23,7 +22,7 @@ import com.example.updatepack.network.MirrorProbe;
 import com.example.updatepack.plan.UpdatePlanStore;
 import com.example.updatepack.util.LocalModsScanner;
 import com.example.updatepack.util.ManifestCache;
-import com.example.updatepack.util.VersionUtil;
+import com.example.updatepack.util.ManifestStatus;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -43,13 +42,6 @@ import net.minecraft.network.chat.Component;
  * {@code update-plan.json} are applied by the early service on the next launch.</p>
  */
 public class UpdatepackScreen extends Screen {
-    // ---------------------------------------------------------------------------------------
-    // Configure the modpack repository here before distributing the mod. Until these are set the
-    // check fails with the regular "check failed" message.
-    // ---------------------------------------------------------------------------------------
-    private static final String OWNER = "ganganjue";
-    private static final String REPO = "Updatepack";
-
     private static final Component TITLE = Component.translatable("gui.updatepack.update_screen.title");
     private static final Component CHECKING = Component.translatable("gui.updatepack.checking");
     private static final Component SUMMARY_UP_TO_DATE = Component.translatable("gui.updatepack.summary.up_to_date");
@@ -76,8 +68,6 @@ public class UpdatepackScreen extends Screen {
     private static final int ROW_BUTTON_WIDTH = 90;
     private static final int BUTTON_HEIGHT = 20;
 
-    /** How long a cached manifest is considered fresh enough to skip the automatic check. */
-    private static final long CACHE_TTL_MILLIS = Duration.ofMinutes(30).toMillis();
 
     private static final int TEXT_COLOR = 0xFFFFFFFF;
     private static final int SUBTLE_TEXT_COLOR = 0xFFA0A0A0;
@@ -216,10 +206,10 @@ public class UpdatepackScreen extends Screen {
     }
 
     /**
-     * Shows the cached manifest immediately, then refreshes only when the cache is missing or old.
+     * Paints whatever the disk cache holds, then adopts the result of the start-up check.
      *
-     * <p>Opening the screen therefore costs no network request in the common case; the refresh
-     * button (or a stale cache) is what triggers a real check.</p>
+     * <p>The check itself runs once per game launch from the main menu, so opening this screen does
+     * not cost a request; the refresh button is the only thing that forces a new one.</p>
      */
     private void loadCachedOrRefresh() {
         if (this.started) {
@@ -227,20 +217,16 @@ public class UpdatepackScreen extends Screen {
         }
         this.started = true;
 
-        ManifestCache.Snapshot snapshot = this.manifestCache.load(OWNER, REPO);
-        if (snapshot == null) {
-            this.refreshManifest();
-            return;
+        ManifestCache.Snapshot snapshot = this.manifestCache.load(UpdateCheck.OWNER, UpdateCheck.REPO);
+        if (snapshot != null) {
+            this.fetchedAt = snapshot.fetchedAt();
+            this.applyManifest(snapshot.manifest());
         }
 
-        this.fetchedAt = snapshot.fetchedAt();
-        this.applyManifest(snapshot.manifest());
-        if (ManifestCache.ageMillis(snapshot) >= CACHE_TTL_MILLIS) {
-            this.refreshManifest();
-        }
+        UpdateCheck.ensure().thenAcceptAsync(this::acceptCheckResult, Minecraft.getInstance());
     }
 
-    /** Fetches the manifest from GitHub, updates the cache and re-renders. */
+    /** Fetches a fresh manifest; only the refresh button and the retry affordance call this. */
     private void refreshManifest() {
         if (this.refreshing) {
             return;
@@ -253,27 +239,33 @@ public class UpdatepackScreen extends Screen {
         }
         this.refreshPrimaryButton();
 
-        GitHubClient.fetchLatestManifest(OWNER, REPO)
-                .thenAcceptAsync(manifest -> {
-                    this.refreshing = false;
-                    if (this.refreshButton != null) {
-                        this.refreshButton.active = true;
-                    }
-                    if (manifest == null) {
-                        // Offline, HTTP error, or unparsable manifest: keep whatever rows we already
-                        // show (they may come from the cache) and offer the retry affordance.
-                        this.fetchFailed = true;
-                        this.stateSummary = FETCH_FAILED;
-                        if (this.items.isEmpty()) {
-                            this.rebuild();
-                        }
-                        this.refreshPrimaryButton();
-                        return;
-                    }
-                    this.manifestCache.save(OWNER, REPO, manifest);
-                    this.fetchedAt = System.currentTimeMillis();
-                    this.applyManifest(manifest);
-                }, Minecraft.getInstance());
+        UpdateCheck.refresh().thenAcceptAsync(result -> {
+            this.refreshing = false;
+            if (this.refreshButton != null) {
+                this.refreshButton.active = true;
+            }
+            this.acceptCheckResult(result);
+        }, Minecraft.getInstance());
+    }
+
+    /** Applies a finished check: either fills the list or shows the failure state. */
+    private void acceptCheckResult(@Nullable UpdateCheck.Result result) {
+        if (result == null) {
+            return;
+        }
+        if (result.failed() || result.manifest() == null) {
+            // Keep whatever rows we already show (usually from the cache) so the player can still
+            // read them; the primary button turns into the retry affordance.
+            this.fetchFailed = true;
+            this.stateSummary = FETCH_FAILED;
+            if (this.items.isEmpty()) {
+                this.rebuild();
+            }
+            this.refreshPrimaryButton();
+            return;
+        }
+        this.fetchedAt = result.checkedAt();
+        this.applyManifest(result.manifest());
     }
 
     /** Scans {@code mods/} off the client thread, then fills the list on it. */
@@ -327,10 +319,9 @@ public class UpdatepackScreen extends Screen {
         List<ModUpdateItem> result = new ArrayList<>(manifest.mods().size());
         for (ManifestMod mod : manifest.mods()) {
             String localVersion = localMods.versionOf(mod.modId(), mod.fileName());
-            UpdateStatus status = !LocalModsScanner.UNKNOWN_VERSION.equals(localVersion)
-                    && VersionUtil.isAtLeast(localVersion, mod.remoteVersion())
-                    ? UpdateStatus.UP_TO_DATE
-                    : UpdateStatus.UPDATABLE;
+            UpdateStatus status = ManifestStatus.needsUpdate(localVersion, mod.remoteVersion())
+                    ? UpdateStatus.UPDATABLE
+                    : UpdateStatus.UP_TO_DATE;
             result.add(new ModUpdateItem(
                     mod.fileName(),
                     mod.modId(),
