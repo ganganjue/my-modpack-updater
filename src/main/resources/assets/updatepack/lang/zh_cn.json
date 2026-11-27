@@ -30,5 +30,7 @@
   "gui.updatepack.main_menu.up_to_date": "整合包已是最新",
   "gui.updatepack.main_menu.failed": "检查更新失败",
   "gui.updatepack.toast.title": "整合包更新",
-  "gui.updatepack.toast.updates": "发现 %s 个可更新的模组，点击「整合包更新」查看"
+  "gui.updatepack.toast.updates": "发现 %s 个可更新的模组，点击「整合包更新」查看",
+  "gui.updatepack.main_menu.restart": "已下载 %s 个更新，重启游戏生效",
+  "gui.updatepack.main_menu.downloading": "正在后台下载更新..."
 }

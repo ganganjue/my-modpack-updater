@@ -30,5 +30,7 @@
   "gui.updatepack.main_menu.up_to_date": "Modpack is up to date",
   "gui.updatepack.main_menu.failed": "Update check failed",
   "gui.updatepack.toast.title": "Modpack update",
-  "gui.updatepack.toast.updates": "%s mod(s) can be updated. Open \"Modpack Update\" to see them."
+  "gui.updatepack.toast.updates": "%s mod(s) can be updated. Open \"Modpack Update\" to see them.",
+  "gui.updatepack.main_menu.restart": "%s update(s) downloaded, restart to apply",
+  "gui.updatepack.main_menu.downloading": "Downloading updates in the background..."
 }

@@ -112,4 +112,24 @@ public final class UpdateSession {
     public static DownloadProgress progress(String fileName) {
         return PROGRESS.get(fileName);
     }
+
+    /** @return whether any row is known yet; false until the first manifest is applied. */
+    public static boolean hasItems() {
+        synchronized (LOCK) {
+            return !ITEMS.isEmpty();
+        }
+    }
+
+    /** @return how many rows currently have {@code status}. */
+    public static int count(UpdateStatus status) {
+        synchronized (LOCK) {
+            int count = 0;
+            for (ModUpdateItem item : ITEMS.values()) {
+                if (item.status() == status) {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
 }

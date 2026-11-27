@@ -3,6 +3,7 @@ package com.example.updatepack.client;
 import javax.annotation.Nullable;
 
 import com.example.updatepack.Updatepack;
+import com.example.updatepack.client.ui.UpdateStatus;
 import com.example.updatepack.client.ui.UpdatepackScreen;
 
 import net.minecraft.client.Minecraft;
@@ -41,6 +42,7 @@ public final class MainMenuEntryPoint {
     /** Distance between our button and the "3 updates available" line below it. */
     private static final int HINT_GAP = 4;
 
+    private static final int COLOR_READY = 0xFF7CE38B;
     private static final int COLOR_UPDATES = 0xFFFFC85C;
     private static final int COLOR_OK = 0xFF9AA0A6;
     private static final int COLOR_ERROR = 0xFFFF6B6B;
@@ -91,17 +93,31 @@ public final class MainMenuEntryPoint {
             return;
         }
         UpdateCheck.Result result = UpdateCheck.latest();
-        if (result == null) {
-            return;
-        }
+
+        // Rows only exist after the update screen has been opened at least once; once they do they
+        // are the most accurate source, because a finished download changes the answer without a
+        // new check.
+        int staged = UpdateSession.count(UpdateStatus.PENDING_RESTART);
+        int downloading = UpdateSession.count(UpdateStatus.DOWNLOADING);
+        int updatable = UpdateSession.hasItems()
+                ? UpdateSession.count(UpdateStatus.UPDATABLE)
+                : (result == null ? 0 : result.updates());
 
         Component line;
         int color;
-        if (result.failed()) {
+        if (staged > 0) {
+            line = Component.translatable("gui.updatepack.main_menu.restart", String.valueOf(staged));
+            color = COLOR_READY;
+        } else if (downloading > 0) {
+            line = Component.translatable("gui.updatepack.main_menu.downloading");
+            color = COLOR_UPDATES;
+        } else if (result == null) {
+            return;
+        } else if (result.failed()) {
             line = Component.translatable("gui.updatepack.main_menu.failed");
             color = COLOR_ERROR;
-        } else if (result.updates() > 0) {
-            line = Component.translatable("gui.updatepack.main_menu.updates", String.valueOf(result.updates()));
+        } else if (updatable > 0) {
+            line = Component.translatable("gui.updatepack.main_menu.updates", String.valueOf(updatable));
             color = COLOR_UPDATES;
         } else {
             line = Component.translatable("gui.updatepack.main_menu.up_to_date");
