@@ -25,12 +25,12 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mod-jar
+          name: updatepack-jar
           path: build/libs/*.jar
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
-          name: earlyservice-jar
+          name: updatepack-earlyservice-jar
           path: earlyservice/build/libs/*.jar
           if-no-files-found: error

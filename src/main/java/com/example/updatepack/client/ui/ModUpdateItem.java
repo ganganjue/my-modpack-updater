@@ -1,4 +1,4 @@
-package com.example.modpackupdater.client.ui;
+package com.example.updatepack.client.ui;
 
 import javax.annotation.Nullable;
 

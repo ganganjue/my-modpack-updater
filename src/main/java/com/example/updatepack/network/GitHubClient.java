@@ -1,4 +1,4 @@
-package com.example.modpackupdater.network;
+package com.example.updatepack.network;
 
 import java.io.IOException;
 import java.net.URI;
@@ -36,7 +36,7 @@ public final class GitHubClient {
 
     private static final String LATEST_RELEASE_URL = "https://api.github.com/repos/%s/%s/releases/latest";
     private static final String MANIFEST_ASSET_NAME = "manifest.json";
-    private static final String USER_AGENT = "ModpackUpdater/1.0.0 (NeoForge 1.21.1)";
+    private static final String USER_AGENT = "Updatepack/1.0.0 (NeoForge 1.21.1)";
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);

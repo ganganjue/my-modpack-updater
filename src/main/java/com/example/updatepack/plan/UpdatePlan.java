@@ -1,4 +1,4 @@
-package com.example.modpackupdater.plan;
+package com.example.updatepack.plan;
 
 import java.util.List;
 

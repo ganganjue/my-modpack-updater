@@ -1,4 +1,4 @@
-package com.example.modpackupdater.client.ui;
+package com.example.updatepack.client.ui;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -8,15 +8,15 @@ import java.util.concurrent.CompletableFuture;
 
 import javax.annotation.Nullable;
 
-import com.example.modpackupdater.ModpackUpdater;
-import com.example.modpackupdater.download.DownloadQueue;
-import com.example.modpackupdater.download.StagingManager;
-import com.example.modpackupdater.network.GitHubClient;
-import com.example.modpackupdater.network.Manifest;
-import com.example.modpackupdater.network.ManifestMod;
-import com.example.modpackupdater.plan.UpdatePlanStore;
-import com.example.modpackupdater.util.LocalModsScanner;
-import com.example.modpackupdater.util.VersionUtil;
+import com.example.updatepack.Updatepack;
+import com.example.updatepack.download.DownloadQueue;
+import com.example.updatepack.download.StagingManager;
+import com.example.updatepack.network.GitHubClient;
+import com.example.updatepack.network.Manifest;
+import com.example.updatepack.network.ManifestMod;
+import com.example.updatepack.plan.UpdatePlanStore;
+import com.example.updatepack.util.LocalModsScanner;
+import com.example.updatepack.util.VersionUtil;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -35,7 +35,7 @@ import net.minecraft.network.chat.Component;
  * stages the selected downloads. {@code mods/} is never written here: the staged jars plus
  * {@code update-plan.json} are applied by the early service on the next launch.</p>
  */
-public class ModpackUpdateScreen extends Screen {
+public class UpdatepackScreen extends Screen {
     // ---------------------------------------------------------------------------------------
     // Configure the modpack repository here before distributing the mod. Until these are set the
     // check fails with the regular "check failed" message.
@@ -43,16 +43,16 @@ public class ModpackUpdateScreen extends Screen {
     private static final String OWNER = "YOUR_GITHUB_OWNER";
     private static final String REPO = "YOUR_REPO";
 
-    private static final Component TITLE = Component.translatable("gui.modpackupdater.update_screen.title");
-    private static final Component CHECKING = Component.translatable("gui.modpackupdater.checking");
-    private static final Component CHECKED = Component.translatable("gui.modpackupdater.checked");
-    private static final Component FETCH_FAILED = Component.translatable("gui.modpackupdater.error.fetch");
-    private static final Component PENDING_HINT = Component.translatable("gui.modpackupdater.hint.pending");
-    private static final Component SUMMARY_DOWNLOADING = Component.translatable("gui.modpackupdater.summary.downloading");
-    private static final Component SUMMARY_ALL_PENDING = Component.translatable("gui.modpackupdater.summary.all_pending");
-    private static final Component SUMMARY_PARTIAL_FAILED = Component.translatable("gui.modpackupdater.summary.partial_failed");
-    private static final Component BUTTON_UPDATE_ALL = Component.translatable("gui.modpackupdater.button.update_all");
-    private static final Component BUTTON_RECHECK = Component.translatable("gui.modpackupdater.button.recheck");
+    private static final Component TITLE = Component.translatable("gui.updatepack.update_screen.title");
+    private static final Component CHECKING = Component.translatable("gui.updatepack.checking");
+    private static final Component CHECKED = Component.translatable("gui.updatepack.checked");
+    private static final Component FETCH_FAILED = Component.translatable("gui.updatepack.error.fetch");
+    private static final Component PENDING_HINT = Component.translatable("gui.updatepack.hint.pending");
+    private static final Component SUMMARY_DOWNLOADING = Component.translatable("gui.updatepack.summary.downloading");
+    private static final Component SUMMARY_ALL_PENDING = Component.translatable("gui.updatepack.summary.all_pending");
+    private static final Component SUMMARY_PARTIAL_FAILED = Component.translatable("gui.updatepack.summary.partial_failed");
+    private static final Component BUTTON_UPDATE_ALL = Component.translatable("gui.updatepack.button.update_all");
+    private static final Component BUTTON_RECHECK = Component.translatable("gui.updatepack.button.recheck");
 
     private static final int TITLE_Y = 18;
     private static final int SUMMARY_Y = 34;
@@ -82,7 +82,7 @@ public class ModpackUpdateScreen extends Screen {
     @Nullable
     private Button primaryButton;
 
-    public ModpackUpdateScreen() {
+    public UpdatepackScreen() {
         super(TITLE);
     }
 
@@ -99,7 +99,7 @@ public class ModpackUpdateScreen extends Screen {
                 .bounds(this.width / 2 - 124, footerY, 120, BUTTON_HEIGHT)
                 .build());
         this.addRenderableWidget(Button.builder(
-                        Component.translatable("gui.modpackupdater.button.close"),
+                        Component.translatable("gui.updatepack.button.close"),
                         button -> this.onClose())
                 .bounds(this.width / 2 + 4, footerY, 120, BUTTON_HEIGHT)
                 .build());
@@ -172,7 +172,7 @@ public class ModpackUpdateScreen extends Screen {
             try {
                 return LocalModsScanner.scan();
             } catch (RuntimeException e) {
-                ModpackUpdater.LOGGER.warn("Could not scan the mods folder; every version is unknown", e);
+                Updatepack.LOGGER.warn("Could not scan the mods folder; every version is unknown", e);
                 return LocalModsScanner.Index.EMPTY;
             }
         }).thenAcceptAsync(localMods -> {
@@ -326,9 +326,9 @@ public class ModpackUpdateScreen extends Screen {
      * and only repositioned while rendering, never rebuilt per frame.
      */
     private static class ModList extends ContainerObjectSelectionList<ModList.Entry> {
-        private final ModpackUpdateScreen owner;
+        private final UpdatepackScreen owner;
 
-        ModList(ModpackUpdateScreen owner, Minecraft minecraft, int width, int height, int y, int itemHeight) {
+        ModList(UpdatepackScreen owner, Minecraft minecraft, int width, int height, int y, int itemHeight) {
             super(minecraft, width, height, y, itemHeight);
             this.owner = owner;
         }
@@ -360,11 +360,11 @@ public class ModpackUpdateScreen extends Screen {
         }
 
         static class Entry extends ContainerObjectSelectionList.Entry<Entry> {
-            private final ModpackUpdateScreen owner;
+            private final UpdatepackScreen owner;
             private final Button actionButton;
             private ModUpdateItem item;
 
-            Entry(ModpackUpdateScreen owner, ModUpdateItem item) {
+            Entry(UpdatepackScreen owner, ModUpdateItem item) {
                 this.owner = owner;
                 this.item = item;
                 // Created once; only the message/active flag change afterwards.

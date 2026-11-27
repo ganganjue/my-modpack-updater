@@ -1,4 +1,4 @@
-package com.example.modpackupdater.network;
+package com.example.updatepack.network;
 
 import java.util.List;
 

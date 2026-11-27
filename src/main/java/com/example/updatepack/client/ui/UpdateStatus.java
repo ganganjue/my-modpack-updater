@@ -1,4 +1,4 @@
-package com.example.modpackupdater.client.ui;
+package com.example.updatepack.client.ui;
 
 import net.minecraft.network.chat.Component;
 
@@ -9,11 +9,11 @@ import net.minecraft.network.chat.Component;
  * state is a terminal or in-progress state for this screen.</p>
  */
 public enum UpdateStatus {
-    UPDATABLE("gui.modpackupdater.button.update", true),
-    DOWNLOADING("gui.modpackupdater.button.downloading", false),
-    PENDING_RESTART("gui.modpackupdater.button.pending", false),
-    FAILED("gui.modpackupdater.button.retry", true),
-    UP_TO_DATE("gui.modpackupdater.button.uptodate", false);
+    UPDATABLE("gui.updatepack.button.update", true),
+    DOWNLOADING("gui.updatepack.button.downloading", false),
+    PENDING_RESTART("gui.updatepack.button.pending", false),
+    FAILED("gui.updatepack.button.retry", true),
+    UP_TO_DATE("gui.updatepack.button.uptodate", false);
 
     private final String labelKey;
     private final boolean actionable;

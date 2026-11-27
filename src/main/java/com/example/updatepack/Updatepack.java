@@ -1,4 +1,4 @@
-package com.example.modpackupdater;
+package com.example.updatepack;
 
 import org.slf4j.Logger;
 
@@ -15,13 +15,13 @@ import net.neoforged.fml.common.Mod;
  *
  * <p>This mod is client-only: nothing here touches server side code.</p>
  */
-@Mod(ModpackUpdater.MODID)
-public class ModpackUpdater {
-    public static final String MODID = "modpackupdater";
+@Mod(Updatepack.MODID)
+public class Updatepack {
+    public static final String MODID = "updatepack";
 
     public static final Logger LOGGER = LogUtils.getLogger();
 
-    public ModpackUpdater(IEventBus modEventBus, ModContainer modContainer) {
+    public Updatepack(IEventBus modEventBus, ModContainer modContainer) {
         LOGGER.info("[{}] Initializing client-side modpack updater", MODID);
     }
 }

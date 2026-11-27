@@ -1,4 +1,4 @@
-package com.example.modpackupdater.plan;
+package com.example.updatepack.plan;
 
 /**
  * One pending replacement, applied on the next launch.

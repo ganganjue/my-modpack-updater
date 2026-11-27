@@ -1,4 +1,4 @@
-package com.example.modpackupdater.util;
+package com.example.updatepack.util;
 
 import java.io.IOException;
 import java.io.InputStream;

@@ -1,7 +1,7 @@
-package com.example.modpackupdater.client;
+package com.example.updatepack.client;
 
-import com.example.modpackupdater.ModpackUpdater;
-import com.example.modpackupdater.client.ui.ModpackUpdateScreen;
+import com.example.updatepack.Updatepack;
+import com.example.updatepack.client.ui.UpdatepackScreen;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -23,7 +23,7 @@ import net.neoforged.neoforge.client.event.ScreenEvent;
  * {@link FMLEnvironment#dist} check is kept as a second line of defence before any
  * client screen class is touched.</p>
  */
-@EventBusSubscriber(modid = ModpackUpdater.MODID, value = Dist.CLIENT)
+@EventBusSubscriber(modid = Updatepack.MODID, value = Dist.CLIENT)
 public final class MainMenuEntryPoint {
     /**
      * Matches the width of the vanilla button column (singleplayer / multiplayer / realms /
@@ -50,8 +50,8 @@ public final class MainMenuEntryPoint {
         }
 
         Button updateButton = Button.builder(
-                Component.translatable("gui.modpackupdater.update_button"),
-                button -> Minecraft.getInstance().setScreen(new ModpackUpdateScreen()))
+                Component.translatable("gui.updatepack.update_button"),
+                button -> Minecraft.getInstance().setScreen(new UpdatepackScreen()))
                 .bounds(screen.width / 2 - BUTTON_WIDTH / 2, findFreeRowY(screen), BUTTON_WIDTH, BUTTON_HEIGHT)
                 .build();
 

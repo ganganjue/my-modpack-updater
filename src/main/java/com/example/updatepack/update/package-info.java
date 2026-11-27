@@ -3,4 +3,4 @@
  *
  * <p>Planned as a separate module in stage 7; kept here only as a placeholder package for now.</p>
  */
-package com.example.modpackupdater.update;
+package com.example.updatepack.update;

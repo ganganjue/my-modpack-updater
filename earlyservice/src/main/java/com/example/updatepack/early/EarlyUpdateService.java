@@ -1,4 +1,4 @@
-package com.example.modpackupdater.early;
+package com.example.updatepack.early;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -34,9 +34,9 @@ import net.neoforged.neoforgespi.locating.IModFileCandidateLocator;
  * starting.</p>
  */
 public final class EarlyUpdateService implements IModFileCandidateLocator {
-    private static final Logger LOGGER = LoggerFactory.getLogger("ModpackUpdater/EarlyService");
+    private static final Logger LOGGER = LoggerFactory.getLogger("Updatepack/EarlyService");
     /** Prefix kept on every message so users can grep their log for this mod. */
-    private static final String TAG = "[modpackupdater]";
+    private static final String TAG = "[updatepack]";
 
     private static final String PLAN_FILE = "update-plan.json";
     private static final String MODS_DIR = "mods";

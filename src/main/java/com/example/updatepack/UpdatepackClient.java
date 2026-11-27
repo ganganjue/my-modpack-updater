@@ -1,4 +1,4 @@
-package com.example.modpackupdater;
+package com.example.updatepack;
 
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.ModContainer;
@@ -10,9 +10,9 @@ import net.neoforged.fml.common.Mod;
  *
  * <p>Stage 2 adds the main menu "update" button and its screen here.</p>
  */
-@Mod(value = ModpackUpdater.MODID, dist = Dist.CLIENT)
-public class ModpackUpdaterClient {
-    public ModpackUpdaterClient(ModContainer container) {
+@Mod(value = Updatepack.MODID, dist = Dist.CLIENT)
+public class UpdatepackClient {
+    public UpdatepackClient(ModContainer container) {
         // Client-side wiring (main menu button, update screen) is added in stage 2.
     }
 }

@@ -1,4 +1,4 @@
-package com.example.modpackupdater.download;
+package com.example.updatepack.download;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,7 +19,7 @@ import java.util.HexFormat;
 
 import org.slf4j.Logger;
 
-import com.example.modpackupdater.network.ManifestMod;
+import com.example.updatepack.network.ManifestMod;
 import com.mojang.logging.LogUtils;
 
 import net.neoforged.fml.loading.FMLPaths;
@@ -103,7 +103,7 @@ public final class StagingManager {
     private static void download(String url, Path destination) throws IOException {
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(DOWNLOAD_TIMEOUT)
-                .header("User-Agent", "ModpackUpdater/1.0.0 (NeoForge 1.21.1)")
+                .header("User-Agent", "Updatepack/1.0.0 (NeoForge 1.21.1)")
                 .GET()
                 .build();
 

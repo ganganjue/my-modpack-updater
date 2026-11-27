@@ -1,4 +1,4 @@
-package com.example.modpackupdater.download;
+package com.example.updatepack.download;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -18,11 +18,11 @@ import javax.annotation.Nullable;
 
 import org.slf4j.Logger;
 
-import com.example.modpackupdater.client.ui.ModUpdateItem;
-import com.example.modpackupdater.client.ui.UpdateStatus;
-import com.example.modpackupdater.network.ManifestMod;
-import com.example.modpackupdater.plan.PlanEntry;
-import com.example.modpackupdater.plan.UpdatePlanStore;
+import com.example.updatepack.client.ui.ModUpdateItem;
+import com.example.updatepack.client.ui.UpdateStatus;
+import com.example.updatepack.network.ManifestMod;
+import com.example.updatepack.plan.PlanEntry;
+import com.example.updatepack.plan.UpdatePlanStore;
 import com.mojang.logging.LogUtils;
 
 /**
