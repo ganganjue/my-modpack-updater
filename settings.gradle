@@ -1,6 +1,13 @@
 pluginManagement {
     repositories {
         gradlePluginPortal()
+        // The NeoForge plugin pulls a few libraries that only Maven Central serves reliably;
+        // without this a portalside hiccup fails the whole build before any task runs.
+        mavenCentral()
+        maven {
+            name = 'NeoForged'
+            url = uri('https://maven.neoforged.net/releases')
+        }
     }
 }
 
