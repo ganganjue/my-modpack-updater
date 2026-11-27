@@ -1,6 +1,5 @@
 /**
- * File download: HTTP transfer, SHA256 verification and writes into the staging directory.
- *
- * <p>Planned for stage 4+.</p>
+ * File download: HTTP transfer into the staging directory, streaming SHA-256 verification, and
+ * the atomic rename that publishes a staged jar. Never writes into {@code mods/}.
  */
 package com.example.modpackupdater.download;

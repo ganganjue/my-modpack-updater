@@ -1,7 +1,5 @@
 /**
- * GitHub access and manifest model: release lookup, {@code manifest.json} download,
- * POJO mapping and parsing.
- *
- * <p>Planned for stage 3+.</p>
+ * GitHub access and manifest model: latest release lookup, {@code manifest.json} download and
+ * Gson mapping. Read only; no file system access.
  */
 package com.example.modpackupdater.network;

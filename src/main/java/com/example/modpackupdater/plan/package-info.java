@@ -1,6 +1,5 @@
 /**
- * Update plan persistence: reading and writing {@code update-plan.json} consumed on next launch.
- *
- * <p>Planned for stage 5+.</p>
+ * Update plan persistence: reading and writing {@code update-plan.json}, the list of staged jars
+ * the early service applies on the next launch.
  */
 package com.example.modpackupdater.plan;

@@ -1,14 +1,23 @@
 package com.example.modpackupdater.client.ui;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import javax.annotation.Nullable;
 
 import com.example.modpackupdater.ModpackUpdater;
+import com.example.modpackupdater.download.StagingManager;
 import com.example.modpackupdater.network.GitHubClient;
 import com.example.modpackupdater.network.Manifest;
 import com.example.modpackupdater.network.ManifestMod;
+import com.example.modpackupdater.plan.PlanEntry;
+import com.example.modpackupdater.plan.UpdatePlanStore;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -23,18 +32,18 @@ import net.minecraft.network.chat.Component;
 /**
  * Modpack update screen.
  *
- * <p>Stage 4 loads the manifest from the latest GitHub Release asynchronously and shows one row
- * per manifest entry. Local version detection and downloading arrive later; nothing here touches
- * the file system yet.</p>
+ * <p>Stage 5 downloads a single jar into the staging directory and records it in
+ * {@code update-plan.json}. The {@code mods/} directory is never touched here: the early service
+ * applies the plan on the next launch.</p>
  */
 public class ModpackUpdateScreen extends Screen {
     // ---------------------------------------------------------------------------------------
-    // TODO(stage 5): replace both placeholders with the real modpack repository before shipping.
+    // TODO(stage 6): replace both placeholders with the real modpack repository before shipping.
     // ---------------------------------------------------------------------------------------
     private static final String OWNER = "YOUR_GITHUB_OWNER";
     private static final String REPO = "YOUR_REPO";
 
-    /** Local version is unknown until the mods directory is scanned in stage 5. */
+    /** Local version is unknown until the mods directory is scanned; see stage 6. */
     private static final String UNKNOWN_LOCAL_VERSION = "unknown";
 
     private static final Component TITLE = Component.translatable("gui.modpackupdater.update_screen.title");
@@ -57,7 +66,11 @@ public class ModpackUpdateScreen extends Screen {
     private static final int SUBTLE_TEXT_COLOR = 0xFFA0A0A0;
     private static final int ERROR_TEXT_COLOR = 0xFFFF6B6B;
 
-    private List<ModUpdateItem> items = List.of();
+    private final StagingManager stagingManager = new StagingManager();
+    private final UpdatePlanStore planStore = new UpdatePlanStore();
+
+    /** Keyed by file name, so a row keeps its state across window resizes. */
+    private final Map<String, ModUpdateItem> items = new LinkedHashMap<>();
     private Component stateSummary = CHECKING;
     private boolean manifestRequested;
     @Nullable
@@ -73,7 +86,7 @@ public class ModpackUpdateScreen extends Screen {
 
         int listHeight = Math.max(ENTRY_HEIGHT * 2, this.height - LIST_TOP - FOOTER_HEIGHT);
         this.modList = this.addRenderableWidget(
-                new ModList(this.minecraft, this.width, listHeight, LIST_TOP, ENTRY_HEIGHT));
+                new ModList(this, this.minecraft, this.width, listHeight, LIST_TOP, ENTRY_HEIGHT));
 
         int footerY = this.height - 28;
         this.addRenderableWidget(Button.builder(
@@ -123,11 +136,13 @@ public class ModpackUpdateScreen extends Screen {
 
         GitHubClient.fetchLatestManifest(OWNER, REPO)
                 .thenAcceptAsync(manifest -> {
+                    this.items.clear();
                     if (manifest == null) {
-                        this.items = List.of();
                         this.stateSummary = FETCH_FAILED;
                     } else {
-                        this.items = this.toItems(manifest);
+                        for (ModUpdateItem item : this.toItems(manifest)) {
+                            this.items.put(item.fileName(), item);
+                        }
                         this.stateSummary = CHECKED;
                     }
                     this.rebuild();
@@ -137,7 +152,7 @@ public class ModpackUpdateScreen extends Screen {
     /** Replaces the list content from {@link #items}; safe to call repeatedly. */
     private void rebuild() {
         if (this.modList != null) {
-            this.modList.setItems(this.items);
+            this.modList.setItems(List.copyOf(this.items.values()));
         }
     }
 
@@ -162,12 +177,76 @@ public class ModpackUpdateScreen extends Screen {
     }
 
     /**
+     * Stages one jar: download + SHA-256 verification on a worker thread, then append to the
+     * update plan. Nothing is copied into {@code mods/} - that happens on the next launch.
+     */
+    private void startDownload(ModUpdateItem item) {
+        if (!item.status().actionable()) {
+            return;
+        }
+
+        ModUpdateItem downloading = item.withStatus(UpdateStatus.DOWNLOADING, null);
+        this.putItem(downloading);
+
+        ManifestMod mod = new ManifestMod(item.fileName(), item.remoteVersion(), item.downloadUrl(), item.sha256());
+        CompletableFuture.runAsync(() -> this.stage(mod))
+                .handleAsync((ignored, throwable) -> {
+                    ModUpdateItem finished;
+                    if (throwable != null) {
+                        Throwable cause = unwrap(throwable);
+                        ModpackUpdater.LOGGER.warn("Failed to stage {}", mod.fileName(), cause);
+                        finished = downloading.withStatus(UpdateStatus.FAILED, messageOf(cause));
+                    } else {
+                        ModpackUpdater.LOGGER.info("Staged {} into {}", mod.fileName(), StagingManager.STAGING_DIR_NAME);
+                        finished = downloading.withStatus(UpdateStatus.PENDING_RESTART, null);
+                    }
+                    this.putItem(finished);
+                    return null;
+                }, Minecraft.getInstance());
+    }
+
+    /** Blocking part of {@link #startDownload}; runs on a worker thread. */
+    private void stage(ManifestMod mod) {
+        try {
+            this.stagingManager.downloadToStaging(mod);
+            this.planStore.appendEntry(new PlanEntry(mod.fileName(), mod.fileName()));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Stores the new state and pushes it to the visible row, if that row still exists. */
+    private void putItem(ModUpdateItem item) {
+        this.items.put(item.fileName(), item);
+        if (this.modList != null) {
+            this.modList.updateItem(item);
+        }
+    }
+
+    private static Throwable unwrap(Throwable throwable) {
+        Throwable current = throwable;
+        while ((current instanceof CompletionException || current instanceof UncheckedIOException)
+                && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
+    private static String messageOf(Throwable throwable) {
+        String message = throwable.getMessage();
+        return message == null || message.isBlank() ? throwable.toString() : message;
+    }
+
+    /**
      * Scrolling list of mod rows. Entries own their button instance; the button is created once
      * and only repositioned while rendering, never rebuilt per frame.
      */
     private static class ModList extends ContainerObjectSelectionList<ModList.Entry> {
-        ModList(Minecraft minecraft, int width, int height, int y, int itemHeight) {
+        private final ModpackUpdateScreen owner;
+
+        ModList(ModpackUpdateScreen owner, Minecraft minecraft, int width, int height, int y, int itemHeight) {
             super(minecraft, width, height, y, itemHeight);
+            this.owner = owner;
         }
 
         @Override
@@ -180,38 +259,50 @@ public class ModpackUpdateScreen extends Screen {
             // clearEntries/addEntry are protected in AbstractSelectionList, hence this wrapper.
             this.clearEntries();
             for (ModUpdateItem item : items) {
-                this.addEntry(new Entry(item));
+                this.addEntry(new Entry(this.owner, item));
             }
             this.setScrollAmount(0.0);
         }
 
-        static class Entry extends ContainerObjectSelectionList.Entry<Entry> {
-            private final ModUpdateItem item;
-            private final Button actionButton;
-            private UpdateStatus status;
-            @Nullable
-            private String errorMsg;
+        /** Refreshes the row of {@code item} without rebuilding the list. */
+        void updateItem(ModUpdateItem item) {
+            for (int i = 0; i < this.getItemCount(); i++) {
+                Entry entry = this.getEntry(i);
+                if (entry.fileName().equals(item.fileName())) {
+                    entry.setItem(item);
+                    return;
+                }
+            }
+        }
 
-            Entry(ModUpdateItem item) {
+        static class Entry extends ContainerObjectSelectionList.Entry<Entry> {
+            private final ModpackUpdateScreen owner;
+            private final Button actionButton;
+            private ModUpdateItem item;
+
+            Entry(ModpackUpdateScreen owner, ModUpdateItem item) {
+                this.owner = owner;
                 this.item = item;
-                this.status = item.status();
-                this.errorMsg = item.errorMsg();
-                this.actionButton = Button.builder(this.status.label(), button -> ModpackUpdater.LOGGER.info("clicked {}", item.fileName()))
+                // Created once; only the message/active flag change afterwards.
+                this.actionButton = Button.builder(item.status().label(), button -> owner.startDownload(this.item))
                         .size(ROW_BUTTON_WIDTH, BUTTON_HEIGHT)
                         .build();
                 this.applyStatusToButton();
             }
 
+            String fileName() {
+                return this.item.fileName();
+            }
+
             /** Single entry point for state changes, so the button never lags behind the model. */
-            void setStatus(UpdateStatus newStatus, @Nullable String newErrorMsg) {
-                this.status = newStatus;
-                this.errorMsg = newErrorMsg;
+            void setItem(ModUpdateItem newItem) {
+                this.item = newItem;
                 this.applyStatusToButton();
             }
 
             private void applyStatusToButton() {
-                this.actionButton.setMessage(this.status.label());
-                this.actionButton.active = this.status.actionable();
+                this.actionButton.setMessage(this.item.status().label());
+                this.actionButton.active = this.item.status().actionable();
             }
 
             @Override
@@ -241,17 +332,18 @@ public class ModpackUpdateScreen extends Screen {
 
             @Nullable
             private Component secondLine() {
-                if (this.status == UpdateStatus.PENDING_RESTART) {
+                if (this.item.status() == UpdateStatus.PENDING_RESTART) {
                     return PENDING_HINT;
                 }
-                if (this.status == UpdateStatus.FAILED && this.errorMsg != null && !this.errorMsg.isEmpty()) {
-                    return Component.literal(this.errorMsg);
+                if (this.item.status() == UpdateStatus.FAILED && this.item.errorMsg() != null
+                        && !this.item.errorMsg().isEmpty()) {
+                    return Component.literal(this.item.errorMsg());
                 }
                 return null;
             }
 
             private int secondLineColor() {
-                return this.status == UpdateStatus.FAILED ? ERROR_TEXT_COLOR : SUBTLE_TEXT_COLOR;
+                return this.item.status() == UpdateStatus.FAILED ? ERROR_TEXT_COLOR : SUBTLE_TEXT_COLOR;
             }
 
             @Override
