@@ -26,11 +26,11 @@
   "gui.updatepack.source.cached_long": "Cached over an hour ago",
   "gui.updatepack.source.line": "%s · Source: %s · %s ms",
   "gui.updatepack.source.line_plain": "Source: %s · %s ms",
-  "gui.updatepack.main_menu.updates": "%s modpack update(s) available",
-  "gui.updatepack.main_menu.up_to_date": "Modpack is up to date",
+  "gui.updatepack.main_menu.updates": "%s mod update(s) available",
+  "gui.updatepack.main_menu.up_to_date": "All mods are up to date",
   "gui.updatepack.main_menu.failed": "Update check failed",
   "gui.updatepack.toast.title": "Modpack update",
   "gui.updatepack.toast.updates": "%s mod(s) can be updated. Open \"Modpack Update\" to see them.",
-  "gui.updatepack.main_menu.restart": "%s update(s) downloaded, restart to apply",
+  "gui.updatepack.main_menu.restart": "%s mod update(s) downloaded, restart to apply",
   "gui.updatepack.main_menu.downloading": "Downloading updates in the background..."
 }
