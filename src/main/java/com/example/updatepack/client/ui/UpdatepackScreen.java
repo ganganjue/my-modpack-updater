@@ -3,6 +3,7 @@ package com.example.updatepack.client.ui;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +22,7 @@ import com.example.updatepack.network.ManifestMod;
 import com.example.updatepack.network.MirrorProbe;
 import com.example.updatepack.plan.UpdatePlanStore;
 import com.example.updatepack.util.LocalModsScanner;
+import com.example.updatepack.util.ManifestCache;
 import com.example.updatepack.util.VersionUtil;
 
 import net.minecraft.client.Minecraft;
@@ -50,7 +52,10 @@ public class UpdatepackScreen extends Screen {
 
     private static final Component TITLE = Component.translatable("gui.updatepack.update_screen.title");
     private static final Component CHECKING = Component.translatable("gui.updatepack.checking");
-    private static final Component CHECKED = Component.translatable("gui.updatepack.checked");
+    private static final Component SUMMARY_UP_TO_DATE = Component.translatable("gui.updatepack.summary.up_to_date");
+    private static final Component SOURCE_LIVE = Component.translatable("gui.updatepack.source.live");
+    private static final Component SOURCE_CACHED_LONG = Component.translatable("gui.updatepack.source.cached_long");
+    private static final Component BUTTON_REFRESH = Component.translatable("gui.updatepack.button.refresh");
     private static final Component FETCH_FAILED = Component.translatable("gui.updatepack.error.fetch");
     private static final Component PENDING_HINT = Component.translatable("gui.updatepack.hint.pending");
     private static final Component SUMMARY_DOWNLOADING = Component.translatable("gui.updatepack.summary.downloading");
@@ -71,6 +76,9 @@ public class UpdatepackScreen extends Screen {
     private static final int ROW_BUTTON_WIDTH = 90;
     private static final int BUTTON_HEIGHT = 20;
 
+    /** How long a cached manifest is considered fresh enough to skip the automatic check. */
+    private static final long CACHE_TTL_MILLIS = Duration.ofMinutes(30).toMillis();
+
     private static final int TEXT_COLOR = 0xFFFFFFFF;
     private static final int SUBTLE_TEXT_COLOR = 0xFFA0A0A0;
     private static final int ERROR_TEXT_COLOR = 0xFFFF6B6B;
@@ -78,14 +86,21 @@ public class UpdatepackScreen extends Screen {
     private final StagingManager stagingManager = new StagingManager();
     private final UpdatePlanStore planStore = new UpdatePlanStore();
     private final DownloadQueue downloadQueue = new DownloadQueue(Minecraft.getInstance());
+    private final ManifestCache manifestCache = new ManifestCache();
 
     /** Keyed by file name, so a row keeps its state across window resizes. */
     private final Map<String, ModUpdateItem> items = new LinkedHashMap<>();
     /** Live transfer progress per file name, cleared as soon as a row leaves DOWNLOADING. */
     private final Map<String, DownloadProgress> progressByFile = new ConcurrentHashMap<>();
     private Component stateSummary = CHECKING;
-    private boolean manifestRequested;
+    /** Guards the cache/fetch kick-off in {@link #init()}, which also runs on window resize. */
+    private boolean started;
     private boolean fetchFailed;
+    /** True while a manifest request is in flight; the refresh button is disabled meanwhile. */
+    private boolean refreshing;
+    /** Epoch millis of the fetch the currently displayed rows came from; null when unknown. */
+    @Nullable
+    private Long fetchedAt;
     /** First release asset URL, used as the speed probe target. */
     @Nullable
     private String probeTargetUrl;
@@ -99,6 +114,8 @@ public class UpdatepackScreen extends Screen {
     private Button primaryButton;
     @Nullable
     private Button probeButton;
+    @Nullable
+    private Button refreshButton;
 
     public UpdatepackScreen() {
         super(TITLE);
@@ -124,11 +141,15 @@ public class UpdatepackScreen extends Screen {
         this.probeButton = this.addRenderableWidget(Button.builder(BUTTON_PROBE, button -> this.probeMirrors())
                 .bounds(8, footerY, 56, BUTTON_HEIGHT)
                 .build());
+        this.refreshButton = this.addRenderableWidget(Button.builder(BUTTON_REFRESH, button -> this.refreshManifest())
+                .bounds(this.width - 64, footerY, 56, BUTTON_HEIGHT)
+                .build());
+        this.refreshButton.active = !this.refreshing;
 
         this.downloadQueue.setProgressSink(this.progressByFile::put);
         this.rebuild();
         this.refreshPrimaryButton();
-        this.loadManifestAsync();
+        this.loadCachedOrRefresh();
     }
 
     @Override
@@ -139,20 +160,40 @@ public class UpdatepackScreen extends Screen {
         this.renderSourceLine(graphics);
     }
 
-    /** Shows which GitHub source the next download will use. */
+    /** Shows how old the data is and which GitHub source the next download will use. */
     private void renderSourceLine(GuiGraphics graphics) {
         Component line;
         if (this.probing) {
             line = MIRROR_PROBING;
         } else {
             String millis = this.selectedResult == null ? "-" : String.valueOf(this.selectedResult.millis());
-            line = Component.translatable("gui.updatepack.mirror.selected", this.selectedMirror.label(), millis);
+            Component freshness = this.freshnessText();
+            line = freshness == null
+                    ? Component.translatable("gui.updatepack.source.line_plain", this.selectedMirror.label(), millis)
+                    : Component.translatable("gui.updatepack.source.line", freshness, this.selectedMirror.label(), millis);
         }
         int left = 72;
-        int right = this.primaryButton == null ? this.width - 8 : this.primaryButton.getX() - 12;
+        int right = this.refreshButton == null ? this.width - 8 : this.refreshButton.getX() - 12;
         int maxWidth = Math.max(20, right - left);
         graphics.drawString(this.font, this.font.plainSubstrByWidth(line.getString(), maxWidth),
                 left, this.height - 22, SUBTLE_TEXT_COLOR, false);
+    }
+
+    /** @return "刚刚更新" / "缓存 12 分钟前", or {@code null} before any manifest is known. */
+    @Nullable
+    private Component freshnessText() {
+        Long fetched = this.fetchedAt;
+        if (fetched == null) {
+            return null;
+        }
+        long minutes = Math.max(0L, (System.currentTimeMillis() - fetched) / 60_000L);
+        if (minutes < 1) {
+            return SOURCE_LIVE;
+        }
+        if (minutes < 60) {
+            return Component.translatable("gui.updatepack.source.cached", String.valueOf(minutes));
+        }
+        return SOURCE_CACHED_LONG;
     }
 
     @Override
@@ -175,32 +216,62 @@ public class UpdatepackScreen extends Screen {
     }
 
     /**
-     * Fires the manifest request once per screen instance.
+     * Shows the cached manifest immediately, then refreshes only when the cache is missing or old.
      *
-     * <p>{@code init()} also runs on window resize (through {@code rebuildWidgets()}), so without
-     * this guard every resize would start another HTTP request.</p>
+     * <p>Opening the screen therefore costs no network request in the common case; the refresh
+     * button (or a stale cache) is what triggers a real check.</p>
      */
-    private void loadManifestAsync() {
-        if (this.manifestRequested) {
+    private void loadCachedOrRefresh() {
+        if (this.started) {
             return;
         }
-        this.manifestRequested = true;
+        this.started = true;
+
+        ManifestCache.Snapshot snapshot = this.manifestCache.load(OWNER, REPO);
+        if (snapshot == null) {
+            this.refreshManifest();
+            return;
+        }
+
+        this.fetchedAt = snapshot.fetchedAt();
+        this.applyManifest(snapshot.manifest());
+        if (ManifestCache.ageMillis(snapshot) >= CACHE_TTL_MILLIS) {
+            this.refreshManifest();
+        }
+    }
+
+    /** Fetches the manifest from GitHub, updates the cache and re-renders. */
+    private void refreshManifest() {
+        if (this.refreshing) {
+            return;
+        }
+        this.refreshing = true;
         this.fetchFailed = false;
         this.stateSummary = CHECKING;
+        if (this.refreshButton != null) {
+            this.refreshButton.active = false;
+        }
         this.refreshPrimaryButton();
 
         GitHubClient.fetchLatestManifest(OWNER, REPO)
                 .thenAcceptAsync(manifest -> {
+                    this.refreshing = false;
+                    if (this.refreshButton != null) {
+                        this.refreshButton.active = true;
+                    }
                     if (manifest == null) {
-                        // Offline, HTTP error, or a manifest that could not be parsed: show the
-                        // retry affordance instead of leaving an empty screen with no way back.
+                        // Offline, HTTP error, or unparsable manifest: keep whatever rows we already
+                        // show (they may come from the cache) and offer the retry affordance.
                         this.fetchFailed = true;
-                        this.items.clear();
                         this.stateSummary = FETCH_FAILED;
-                        this.rebuild();
+                        if (this.items.isEmpty()) {
+                            this.rebuild();
+                        }
                         this.refreshPrimaryButton();
                         return;
                     }
+                    this.manifestCache.save(OWNER, REPO, manifest);
+                    this.fetchedAt = System.currentTimeMillis();
                     this.applyManifest(manifest);
                 }, Minecraft.getInstance());
     }
@@ -221,8 +292,8 @@ public class UpdatepackScreen extends Screen {
                 this.items.put(item.fileName(), item);
             }
             this.fetchFailed = false;
-            this.stateSummary = CHECKED;
             this.rebuild();
+            this.updateSummary();
             this.refreshPrimaryButton();
             this.probeMirrors();
         }, Minecraft.getInstance());
@@ -275,17 +346,10 @@ public class UpdatepackScreen extends Screen {
 
     private void onPrimaryPressed() {
         if (this.fetchFailed) {
-            this.retryManifest();
+            this.refreshManifest();
         } else {
             this.startBatch();
         }
-    }
-
-    private void retryManifest() {
-        this.manifestRequested = false;
-        this.items.clear();
-        this.rebuild();
-        this.loadManifestAsync();
     }
 
     /** Single row button: stages exactly one jar through the same queue. */
@@ -372,18 +436,15 @@ public class UpdatepackScreen extends Screen {
     }
 
     private void updateSummary() {
-        if (this.items.isEmpty()) {
-            return;
-        }
+        int updatable = 0;
         boolean downloading = false;
         boolean failed = false;
-        boolean updatable = false;
         boolean pendingRestart = false;
         for (ModUpdateItem item : this.items.values()) {
             switch (item.status()) {
                 case DOWNLOADING -> downloading = true;
                 case FAILED -> failed = true;
-                case UPDATABLE -> updatable = true;
+                case UPDATABLE -> updatable++;
                 case PENDING_RESTART -> pendingRestart = true;
                 default -> {
                 }
@@ -394,10 +455,12 @@ public class UpdatepackScreen extends Screen {
             this.stateSummary = SUMMARY_DOWNLOADING;
         } else if (failed) {
             this.stateSummary = SUMMARY_PARTIAL_FAILED;
-        } else if (pendingRestart && !updatable) {
+        } else if (pendingRestart && updatable == 0) {
             this.stateSummary = SUMMARY_ALL_PENDING;
+        } else if (updatable > 0) {
+            this.stateSummary = Component.translatable("gui.updatepack.summary.updates_found", String.valueOf(updatable));
         } else {
-            this.stateSummary = CHECKED;
+            this.stateSummary = SUMMARY_UP_TO_DATE;
         }
     }
 

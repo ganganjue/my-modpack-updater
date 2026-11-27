@@ -2,7 +2,6 @@
   "gui.updatepack.update_button": "Modpack Update",
   "gui.updatepack.update_screen.title": "Modpack Update",
   "gui.updatepack.checking": "Checking for updates...",
-  "gui.updatepack.checked": "Check complete",
   "gui.updatepack.error.fetch": "Update check failed. Check your connection and try again.",
   "gui.updatepack.button.update": "Update",
   "gui.updatepack.button.downloading": "Downloading...",
@@ -18,6 +17,13 @@
   "gui.updatepack.summary.partial_failed": "Some downloads failed. Retry the failed rows; downloaded updates apply after a restart.",
   "gui.updatepack.button.probe": "Test speed",
   "gui.updatepack.mirror.probing": "Testing sources...",
-  "gui.updatepack.mirror.selected": "Source: %s · %s ms",
-  "gui.updatepack.progress": "Downloading %s%% · %s"
+  "gui.updatepack.progress": "Downloading %s%% · %s",
+  "gui.updatepack.summary.up_to_date": "Everything is up to date",
+  "gui.updatepack.summary.updates_found": "%s update(s) available",
+  "gui.updatepack.button.refresh": "Refresh",
+  "gui.updatepack.source.live": "Updated just now",
+  "gui.updatepack.source.cached": "Cached %s min ago",
+  "gui.updatepack.source.cached_long": "Cached over an hour ago",
+  "gui.updatepack.source.line": "%s · Source: %s · %s ms",
+  "gui.updatepack.source.line_plain": "Source: %s · %s ms"
 }

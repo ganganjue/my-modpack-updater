@@ -2,7 +2,6 @@
   "gui.updatepack.update_button": "整合包更新",
   "gui.updatepack.update_screen.title": "整合包更新",
   "gui.updatepack.checking": "正在检查更新...",
-  "gui.updatepack.checked": "检查完成",
   "gui.updatepack.error.fetch": "检查更新失败，请检查网络或稍后重试",
   "gui.updatepack.button.update": "更新",
   "gui.updatepack.button.downloading": "下载中...",
@@ -18,6 +17,13 @@
   "gui.updatepack.summary.partial_failed": "部分更新下载失败，可重试失败项；已下载的更新需要重启游戏才能生效",
   "gui.updatepack.button.probe": "测速",
   "gui.updatepack.mirror.probing": "测速中...",
-  "gui.updatepack.mirror.selected": "下载源：%s · %s ms",
-  "gui.updatepack.progress": "下载中 %s%% · %s"
+  "gui.updatepack.progress": "下载中 %s%% · %s",
+  "gui.updatepack.summary.up_to_date": "已是最新",
+  "gui.updatepack.summary.updates_found": "发现 %s 个可更新",
+  "gui.updatepack.button.refresh": "刷新",
+  "gui.updatepack.source.live": "刚刚更新",
+  "gui.updatepack.source.cached": "缓存 %s 分钟前",
+  "gui.updatepack.source.cached_long": "缓存超过 1 小时",
+  "gui.updatepack.source.line": "%s · 下载源：%s · %s ms",
+  "gui.updatepack.source.line_plain": "下载源：%s · %s ms"
 }
