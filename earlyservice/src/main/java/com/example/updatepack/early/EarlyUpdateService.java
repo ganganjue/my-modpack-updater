@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.ZipFile;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -205,6 +206,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
             Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING);
             LOGGER.info("{} applied {} ({}) from staged {}", TAG, relativePath,
                     entry.kind() == null ? "UNKNOWN" : entry.kind(), entry.newFile());
+            warnIfServiceProvider(relativePath, target);
             return ApplyResult.APPLIED;
         } catch (Exception e) {
             LOGGER.error("{} apply update failed for {}", TAG, entry, e);
@@ -220,6 +222,35 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
         DROPPED,
         /** A transient I/O problem; keep the entry for the next launch. */
         DEFERRED
+    }
+
+    /**
+     * Warns when a freshly installed jar declares a FancyModLoader startup service.
+     *
+     * <p>FML decides which jars go into its SERVICE layer during stage 0, which happens before this
+     * service runs. A jar installed here is therefore only seen as an ordinary jar this launch:
+     * mods that ship themselves as a {@code LIBRARY} wrapper plus a nested real mod (Sodium 0.8.x,
+     * and this mod's own early service jar) do not register until the next launch. One clear line
+     * avoids a "pack is broken" bug report when the dependency check fails instead.</p>
+     */
+    private static void warnIfServiceProvider(String relativePath, Path jar) {
+        if (!relativePath.endsWith(".jar")) {
+            return;
+        }
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            var entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                String name = entries.nextElement().getName();
+                if (name.startsWith("META-INF/services/net.neoforged.neoforgespi.")) {
+                    LOGGER.warn("{} {} provides a FancyModLoader startup service; it only takes effect "
+                            + "from the next launch (restart once more if a dependency is reported missing)",
+                            TAG, relativePath);
+                    return;
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.debug("{} could not inspect {} for startup services", TAG, relativePath, e);
+        }
     }
 
     /** A pack relative path must stay inside the game directory. */

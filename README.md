@@ -171,11 +171,42 @@ gh release create v1.0.0 ./pack.mrpack \
 
 推送到 `main` 会触发 GitHub Actions，产出两个 artifact：`updatepack-jar`、`updatepack-earlyservice-jar`。
 
+## 常见问题
+
+### 更新后第一次启动报 `Missing or unsupported mandatory dependencies`，而且缺的是 Sodium
+
+日志长这样，但 `mods/` 里确实有 Sodium 的 jar：
+
+```
+Missing or unsupported mandatory dependencies:
+	Mod ID: 'sodium', Requested by: 'sodium_extra', Expected range: '[0.8.13+mc1.21.1,)', Actual version: '[MISSING]'
+```
+
+原因：Sodium 0.8.x 的 jar 是“服务包装”结构——清单里写着 `FMLModType: LIBRARY`，真正的 mod 在
+`META-INF/jarjar/net.caffeinemc.sodium-neoforge-…-mod.jar`，靠它自带的 `IModFileCandidateLocator` 注册。
+而 FancyModLoader 在**启动最早期**（早于本模组执行替换）就决定了哪些 jar 进入 SERVICE 层，所以这次刚被放进
+`mods/` 的这类 jar 当次只会被当成普通 library，依赖自然找不到。
+
+处理：**再启动一次**。jar 已经在 `mods/` 里了，第二次启动 FML 会在服务扫描阶段看到它，Sodium 正常注册。
+
+新版 `earlyservice` 会在日志里直接提示哪些 jar 有这个问题：
+
+```
+[updatepack] mods/[钠] sodium-neoforge-0.8.13+mc1.21.1.jar provides a FancyModLoader startup service;
+             it only takes effect from the next launch (restart once more if a dependency is reported missing)
+```
+
+同一条规律也适用于 `updatepack-earlyservice-*.jar` 本身：它必须在启动时就存在于 `mods/`，不能靠更新流程“装”进去。
+
+### 日志里出现 `Skipping jar ... is a Fabric mod and cannot be loaded`
+
+整合包里混入了 Fabric 版 jar（例如 `CustomSkinLoader_Universal`），NeoForge 会直接跳过它。要么换成 NeoForge 版，要么从整合包中移除。
+
 ## 已知限制
 
 - 索引只从 `api.github.com` 读取 Release，然后从 asset 直链下载 `.mrpack`；断网时只能用缓存
 - `earlyservice` 不能自我更新，只能随版本手动分发
-- 更新一律在下次启动生效，必须重启
+- 更新一律在下次启动生效，必须重启；而“服务包装”型的模组（Sodium 0.8.x、本模组的 earlyservice）需要**再启动一次**，见「常见问题」
 - 下载中途退出游戏，未完成的 `*.tmp` 会留在 staging，下次重新下载
 - 临时 `.mrpack` 只有在更新被应用（下次启动）后才删除；如果本次会话只检查不更新，关闭界面时会直接删掉
 - 配置被覆盖后只能从 `modpack-update-backup/config/…` 手工恢复；整合包作者若把玩家私人设置放进了 `files[]`，每次更新都会覆盖它
