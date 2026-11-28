@@ -12,6 +12,7 @@ import com.example.updatepack.client.ui.ModUpdateItem;
 import com.example.updatepack.client.ui.UpdateStatus;
 import com.example.updatepack.download.DownloadProgress;
 import com.example.updatepack.download.DownloadQueue;
+import com.example.updatepack.download.DownloadTotals;
 
 import net.minecraft.client.Minecraft;
 
@@ -111,6 +112,35 @@ public final class UpdateSession {
     @Nullable
     public static DownloadProgress progress(String path) {
         return PROGRESS.get(path);
+    }
+
+    /**
+     * Sums up everything that is downloading right now.
+     *
+     * <p>Sizes come from the pack index rather than from the HTTP response, so a queued row already
+     * counts towards the total before its first byte arrives; the bar therefore does not jump when
+     * the three parallel slots rotate.</p>
+     */
+    public static DownloadTotals totals() {
+        synchronized (LOCK) {
+            long downloaded = 0L;
+            long total = 0L;
+            double speed = 0.0;
+            for (ModUpdateItem item : ITEMS.values()) {
+                if (item.status() != UpdateStatus.DOWNLOADING) {
+                    continue;
+                }
+                DownloadProgress progress = PROGRESS.get(item.path());
+                long expected = item.fileSize() > 0 ? item.fileSize()
+                        : (progress == null ? 0L : Math.max(0L, progress.total()));
+                total += expected;
+                if (progress != null) {
+                    downloaded += Math.max(0L, progress.downloaded());
+                    speed += Math.max(0.0, progress.bytesPerSecond());
+                }
+            }
+            return new DownloadTotals(downloaded, total, speed);
+        }
     }
 
     /** @return whether any row is known yet; false until the first pack index is applied. */

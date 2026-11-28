@@ -15,7 +15,7 @@
   "gui.updatepack.summary.all_pending": "All updates downloaded. Restart the game to apply them.",
   "gui.updatepack.summary.partial_failed": "Some downloads failed. Retry the failed rows; downloaded updates apply after a restart.",
   "gui.updatepack.mirror.probing": "Testing sources...",
-  "gui.updatepack.progress": "Downloading %s%% · %s",
+  "gui.updatepack.progress": "Downloading %s%%",
   "gui.updatepack.summary.up_to_date": "Everything is up to date",
   "gui.updatepack.summary.updates_found": "%s update(s) available",
   "gui.updatepack.button.refresh": "Refresh",
@@ -42,5 +42,7 @@
   "gui.updatepack.tab.config_warning": "Config updates overwrite your local settings; the originals are copied to the backup folder",
   "gui.updatepack.warn.loader": "This update needs NeoForge %s, you are on %s. Update the loader first.",
   "gui.updatepack.error.override_missing": "The pack archive is missing this override file",
-  "gui.updatepack.error.pack_unavailable": "The temporary pack is unavailable, hit Refresh to check again"
+  "gui.updatepack.error.pack_unavailable": "The temporary pack is unavailable, hit Refresh to check again",
+  "gui.updatepack.summary.total": "Downloading updates… %s%% · %s",
+  "gui.updatepack.summary.total_percent": "Downloading updates… %s%%"
 }

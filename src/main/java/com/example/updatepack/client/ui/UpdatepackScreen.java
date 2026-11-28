@@ -16,6 +16,7 @@ import com.example.updatepack.Updatepack;
 import com.example.updatepack.client.UpdateCheck;
 import com.example.updatepack.client.UpdateSession;
 import com.example.updatepack.download.DownloadProgress;
+import com.example.updatepack.download.DownloadTotals;
 import com.example.updatepack.download.StagingManager;
 import com.example.updatepack.network.GitHubMirror;
 import com.example.updatepack.network.MirrorProbe;
@@ -54,6 +55,7 @@ public class UpdatepackScreen extends Screen {
     private static final Component EMPTY_LIST = Component.translatable("gui.updatepack.empty");
     private static final Component PENDING_HINT = Component.translatable("gui.updatepack.hint.pending");
     private static final Component SUMMARY_DOWNLOADING = Component.translatable("gui.updatepack.summary.downloading");
+    private static final String SUMMARY_TOTAL_KEY = "gui.updatepack.summary.total";
     private static final Component SUMMARY_ALL_PENDING = Component.translatable("gui.updatepack.summary.all_pending");
     private static final Component SUMMARY_PARTIAL_FAILED = Component.translatable("gui.updatepack.summary.partial_failed");
     private static final Component SUMMARY_UP_TO_DATE = Component.translatable("gui.updatepack.summary.up_to_date");
@@ -70,17 +72,21 @@ public class UpdatepackScreen extends Screen {
 
     private static final Map<PackCategory, Component> TAB_LABELS = createTabLabels();
 
-    private static final int TITLE_Y = 12;
-    private static final int SUMMARY_Y = 24;
+    private static final int TITLE_Y = 10;
+    private static final int SUMMARY_Y = 21;
+    /** Aggregate progress bar, drawn between the summary and the optional loader warning. */
+    private static final int TOTAL_BAR_Y = 32;
+    private static final int TOTAL_BAR_HEIGHT = 3;
+    private static final int TOTAL_BAR_WIDTH = 240;
     /** Loader warning line, only drawn when the pack asks for a newer NeoForge. */
-    private static final int WARNING_Y = 35;
-    private static final int TABS_Y = 46;
+    private static final int WARNING_Y = 38;
+    private static final int TABS_Y = 48;
     private static final int TAB_HEIGHT = 18;
     /** Upper bound for a tab button; the real width shrinks on narrow windows. */
     private static final int TAB_MAX_WIDTH = 90;
     private static final int TAB_MIN_WIDTH = 60;
     private static final int TAB_GAP = 4;
-    private static final int LIST_TOP = 68;
+    private static final int LIST_TOP = 70;
     /** Room reserved above the list for the config warning line. */
     private static final int WARNING_HEIGHT = 14;
     private static final int FOOTER_HEIGHT = 40;
@@ -94,6 +100,10 @@ public class UpdatepackScreen extends Screen {
     private static final int SUBTLE_TEXT_COLOR = 0xFFA0A0A0;
     private static final int ERROR_TEXT_COLOR = 0xFFFF6B6B;
     private static final int WARNING_TEXT_COLOR = 0xFFFFC85C;
+    /** Per row transfer speed; green reads as "work in progress" without competing with errors. */
+    private static final int SPEED_TEXT_COLOR = 0xFF7CE38B;
+    private static final int BAR_TRACK_COLOR = 0x40FFFFFF;
+    private static final int BAR_FILL_COLOR = 0xFF5AA9FF;
 
     private final StagingManager stagingManager = new StagingManager();
     private final UpdatePlanStore planStore = new UpdatePlanStore();
@@ -252,6 +262,7 @@ public class UpdatepackScreen extends Screen {
 
         graphics.drawCenteredString(this.font, this.title, this.width / 2, TITLE_Y, TEXT_COLOR);
         graphics.drawCenteredString(this.font, this.summaryComponent(), this.width / 2, SUMMARY_Y, SUBTLE_TEXT_COLOR);
+        this.renderTotalBar(graphics);
         if (this.loaderWarning != null) {
             this.drawCenteredClipped(graphics, this.loaderWarning, WARNING_Y, WARNING_TEXT_COLOR);
         }
@@ -546,7 +557,17 @@ public class UpdatepackScreen extends Screen {
         }
 
         if (downloading) {
-            return SUMMARY_DOWNLOADING;
+            DownloadTotals totals = UpdateSession.totals();
+            if (!totals.active()) {
+                return SUMMARY_DOWNLOADING;
+            }
+            int percent = Math.min(100, (int) Math.floor(totals.fraction() * 100.0F));
+            if (totals.bytesPerSecond() <= 0.0) {
+                // Sizes are known before the first byte arrives; the speed word would only be a dash.
+                return Component.translatable("gui.updatepack.summary.total_percent", String.valueOf(percent));
+            }
+            return Component.translatable(SUMMARY_TOTAL_KEY, String.valueOf(percent),
+                    formatSpeed(totals.bytesPerSecond()));
         }
         if (failed) {
             return SUMMARY_PARTIAL_FAILED;
@@ -603,6 +624,25 @@ public class UpdatepackScreen extends Screen {
             return Component.translatable("gui.updatepack.source.cached", String.valueOf(minutes));
         }
         return SOURCE_CACHED_LONG;
+    }
+
+    /**
+     * Thin bar under the summary showing the progress of every active transfer together.
+     *
+     * <p>Hidden when nothing is downloading, so the header does not keep an empty groove.</p>
+     */
+    private void renderTotalBar(GuiGraphics graphics) {
+        DownloadTotals totals = UpdateSession.totals();
+        if (!totals.active()) {
+            return;
+        }
+        int barWidth = Math.min(TOTAL_BAR_WIDTH, Math.max(80, this.width - 120));
+        int barX = this.width / 2 - barWidth / 2;
+        graphics.fill(barX, TOTAL_BAR_Y, barX + barWidth, TOTAL_BAR_Y + TOTAL_BAR_HEIGHT, BAR_TRACK_COLOR);
+        int filled = (int) (barWidth * totals.fraction());
+        if (filled > 0) {
+            graphics.fill(barX, TOTAL_BAR_Y, barX + filled, TOTAL_BAR_Y + TOTAL_BAR_HEIGHT, BAR_FILL_COLOR);
+        }
     }
 
     /** Centres a line, clipping it to the window instead of letting it run off both edges. */
@@ -688,18 +728,28 @@ public class UpdatepackScreen extends Screen {
                 this.actionButton.active = item.status().actionable();
 
                 int buttonX = left + width - ROW_BUTTON_WIDTH - 4;
-                Component marker = (item.installed() ? MARKER_REPLACE : MARKER_NEW).copy()
-                        .append(" · " + formatSize(item.fileSize()));
-                int markerX = Math.max(left + 4, buttonX - 8 - font.width(marker));
-                int fileNameMaxWidth = Math.max(20, markerX - (left + 4) - 8);
-
-                graphics.drawString(font, font.plainSubstrByWidth(item.fileName(), fileNameMaxWidth),
-                        left + 4, top + 4, TEXT_COLOR, false);
-                graphics.drawString(font, marker, markerX, top + 4, SUBTLE_TEXT_COLOR, false);
-
                 DownloadProgress progress = item.status() == UpdateStatus.DOWNLOADING
                         ? UpdateSession.progress(this.path)
                         : null;
+                // The live speed of this file sits right before the button, so a row can be read
+                // without glancing at the progress line below it.
+                String speed = progress == null ? null : formatSpeed(progress.bytesPerSecond());
+
+                Component marker = (item.installed() ? MARKER_REPLACE : MARKER_NEW).copy()
+                        .append(" · " + formatSize(item.fileSize()));
+                int rightEdge = buttonX - 8;
+                int speedWidth = speed == null ? 0 : font.width(speed);
+                int speedX = rightEdge - speedWidth;
+                int markerX = Math.max(left + 4,
+                        speedX - (speed == null ? 0 : 10) - font.width(marker));
+                int fileNameMaxWidth = Math.max(20, markerX - (left + 4) - 8);
+
+                String fileName = font.plainSubstrByWidth(item.fileName(), fileNameMaxWidth);
+                graphics.drawString(font, fileName, left + 4, top + 4, TEXT_COLOR, false);
+                graphics.drawString(font, marker, markerX, top + 4, SUBTLE_TEXT_COLOR, false);
+                if (speed != null) {
+                    graphics.drawString(font, speed, speedX, top + 4, SPEED_TEXT_COLOR, false);
+                }
                 if (progress != null) {
                     this.renderProgress(graphics, font, progress, left, top, width);
                 } else {
@@ -720,8 +770,8 @@ public class UpdatepackScreen extends Screen {
             private void renderProgress(GuiGraphics graphics, Font font, DownloadProgress progress,
                                         int left, int top, int width) {
                 int percent = Math.min(100, (int) Math.floor(progress.fraction() * 100.0F));
-                Component text = Component.translatable("gui.updatepack.progress",
-                        String.valueOf(percent), formatSpeed(progress.bytesPerSecond()));
+                // The speed is already on the first line; the bar line keeps only the percentage.
+                Component text = Component.translatable("gui.updatepack.progress", String.valueOf(percent));
                 int textWidth = font.width(text);
                 int barX = left + 4;
                 int barY = top + 21;

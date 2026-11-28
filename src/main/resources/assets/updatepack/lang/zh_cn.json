@@ -15,7 +15,7 @@
   "gui.updatepack.summary.all_pending": "全部更新已下载，需要重启游戏才能生效",
   "gui.updatepack.summary.partial_failed": "部分更新下载失败，可重试失败项；已下载的更新需要重启游戏才能生效",
   "gui.updatepack.mirror.probing": "测速中...",
-  "gui.updatepack.progress": "下载中 %s%% · %s",
+  "gui.updatepack.progress": "下载中 %s%%",
   "gui.updatepack.summary.up_to_date": "已是最新",
   "gui.updatepack.summary.updates_found": "发现 %s 个可更新",
   "gui.updatepack.button.refresh": "刷新",
@@ -42,5 +42,7 @@
   "gui.updatepack.tab.config_warning": "配置更新会覆盖你的本地设置，原文件会自动备份到 backup 目录",
   "gui.updatepack.warn.loader": "此更新需要 NeoForge %s，当前为 %s，请先更新加载器",
   "gui.updatepack.error.override_missing": "整合包内缺少该覆盖文件，请让整合包作者重新打包",
-  "gui.updatepack.error.pack_unavailable": "临时 mrpack 不可用，请点击「刷新」重新检查更新"
+  "gui.updatepack.error.pack_unavailable": "临时 mrpack 不可用，请点击「刷新」重新检查更新",
+  "gui.updatepack.summary.total": "正在下载更新… %s%% · %s",
+  "gui.updatepack.summary.total_percent": "正在下载更新… %s%%"
 }
