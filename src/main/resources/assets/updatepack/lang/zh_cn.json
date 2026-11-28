@@ -44,5 +44,7 @@
   "gui.updatepack.error.override_missing": "整合包内缺少该覆盖文件，请让整合包作者重新打包",
   "gui.updatepack.error.pack_unavailable": "临时 mrpack 不可用，请点击「刷新」重新检查更新",
   "gui.updatepack.summary.total": "正在下载更新… %s%% · %s",
-  "gui.updatepack.summary.total_percent": "正在下载更新… %s%%"
+  "gui.updatepack.summary.total_percent": "正在下载更新… %s%%",
+  "gui.updatepack.summary.fetching_pack": "正在下载整合包… %s%% · %s",
+  "gui.updatepack.summary.fetching_pack_percent": "正在下载整合包… %s%%"
 }

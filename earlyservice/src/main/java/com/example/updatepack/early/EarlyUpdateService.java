@@ -108,10 +108,21 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
         Path stagingDir = gameDir.resolve(STAGING_DIR);
         Path backupDir = gameDir.resolve(BACKUP_DIR);
 
-        boolean allApplied = true;
+        int applied = 0;
+        int dropped = 0;
+        int deferred = 0;
         for (Entry entry : entries) {
-            allApplied &= applyEntry(entry, gameDir, stagingDir, backupDir);
+            switch (applyEntry(entry, gameDir, stagingDir, backupDir)) {
+                case APPLIED -> applied++;
+                case DROPPED -> dropped++;
+                case DEFERRED -> deferred++;
+            }
         }
+        if (dropped > 0) {
+            // Those entries can never be applied: the plan only records files already staged.
+            LOGGER.warn("{} dropped {} plan entr(ies) whose staged file was missing", TAG, dropped);
+        }
+        boolean allApplied = deferred == 0;
 
         // Leave no empty folders behind once everything has been moved out of them. Staging now
         // mirrors the pack layout, so a single empty check on the root would almost never fire.
@@ -121,7 +132,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
             // The archive is only released once every entry that may need it has been applied.
             deleteTempPack(plan.tempMrpackPath());
             deleteQuietly(planFile);
-            LOGGER.info("{} applied {} update(s) from {}", TAG, entries.size(), PLAN_FILE);
+            LOGGER.info("{} applied {} of {} update(s) from {}", TAG, applied, entries.size(), PLAN_FILE);
         } else {
             LOGGER.warn("{} some updates could not be applied; keeping {} for the next launch", TAG, planFile);
         }
@@ -139,20 +150,20 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
      *       also frees the file handle on Windows before the new one lands.</li>
      * </ul>
      *
-     * @return {@code true} when the entry no longer needs to be retried. Never throws.
+     * @return what happened to the entry; never throws
      */
-    private static boolean applyEntry(Entry entry, Path gameDir, Path stagingDir, Path backupDir) {
+    private static ApplyResult applyEntry(Entry entry, Path gameDir, Path stagingDir, Path backupDir) {
         try {
             if (!isSafeFileName(entry.oldFile()) || !isSafeFileName(entry.newFile())) {
                 LOGGER.error("{} refusing plan entry with an unsafe file name: {}", TAG, entry);
-                return true; // drop it, retrying will not help
+                return ApplyResult.DROPPED; // retrying will not help
             }
 
             String relativePath = entry.path() != null ? entry.path() : MODS_DIR + "/" + entry.oldFile();
             Path target = gameDir.resolve(relativePath).normalize();
             if (!isSafeRelativePath(relativePath) || !target.startsWith(gameDir) || target.equals(gameDir)) {
                 LOGGER.error("{} refusing plan entry outside the game directory: {}", TAG, entry);
-                return true;
+                return ApplyResult.DROPPED;
             }
 
             // Staged files keep the pack layout; plans written before that change kept them flat,
@@ -165,14 +176,17 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                 }
             }
             if (!staged.startsWith(stagingDir) || !Files.isRegularFile(staged)) {
-                LOGGER.warn("{} staged file for {} is missing; skipping {}", TAG, relativePath, entry);
-                return false; // keep the entry so a later download can still apply it
+                // A plan entry is only written after its file was staged, so a missing file means
+                // the entry can never be applied. Keeping it made the plan (and one warning per
+                // entry, every launch) permanent, which is what a stale plan used to look like.
+                LOGGER.debug("{} dropping {} because its staged file {} is gone", TAG, relativePath, staged);
+                return ApplyResult.DROPPED;
             }
 
             Path backup = backupDir.resolve(relativePath).normalize();
             if (!backup.startsWith(backupDir)) {
                 LOGGER.error("{} refusing backup path outside the backup directory: {}", TAG, entry);
-                return true;
+                return ApplyResult.DROPPED;
             }
 
             Files.createDirectories(backup.getParent());
@@ -191,11 +205,21 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
             Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING);
             LOGGER.info("{} applied {} ({}) from staged {}", TAG, relativePath,
                     entry.kind() == null ? "UNKNOWN" : entry.kind(), entry.newFile());
-            return true;
+            return ApplyResult.APPLIED;
         } catch (Exception e) {
             LOGGER.error("{} apply update failed for {}", TAG, entry, e);
-            return false;
+            return ApplyResult.DEFERRED;
         }
+    }
+
+    /** What {@link #applyEntry} did, which decides whether the plan has to be kept. */
+    private enum ApplyResult {
+        /** The file was put in place; the entry is done. */
+        APPLIED,
+        /** The entry can never succeed (unsafe path, staged file gone); drop it. */
+        DROPPED,
+        /** A transient I/O problem; keep the entry for the next launch. */
+        DEFERRED
     }
 
     /** A pack relative path must stay inside the game directory. */

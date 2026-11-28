@@ -13,6 +13,7 @@ import javax.annotation.Nullable;
 import com.example.updatepack.Updatepack;
 import com.example.updatepack.client.ui.ModUpdateItem;
 import com.example.updatepack.client.ui.UpdateStatus;
+import com.example.updatepack.download.DownloadProgress;
 import com.example.updatepack.network.GitHubClient;
 import com.example.updatepack.network.PackCategory;
 import com.example.updatepack.network.PackFile;
@@ -48,6 +49,11 @@ public final class UpdateCheck {
 
     private static volatile Result latest;
     private static CompletableFuture<Result> current = CompletableFuture.completedFuture(null);
+    /** True while a check is in flight; the screen uses it to disable the refresh button. */
+    private static volatile boolean checking;
+    /** Progress of the {@code .mrpack} transfer itself, cleared as soon as the check ends. */
+    @Nullable
+    private static volatile DownloadProgress packProgress;
 
     /**
      * @param index                 the parsed pack index, or {@code null} when the check failed
@@ -85,11 +91,32 @@ public final class UpdateCheck {
         return current;
     }
 
-    /** Forces a new check; used by the refresh button, which shows its own UI feedback. */
+    /**
+     * Forces a new check, unless one is already running.
+     *
+     * <p>Returning the running future matters: the pack is several megabytes, and a second click
+     * used to start a second download of the same file, halving the speed of both.</p>
+     */
     public static CompletableFuture<Result> refresh() {
+        CompletableFuture<Result> running = current;
+        if (checking && running != null && !running.isDone()) {
+            Updatepack.LOGGER.debug("A pack check is already running; reusing it");
+            return running;
+        }
         STARTED.set(true);
         current = run(false);
         return current;
+    }
+
+    /** @return whether a pack check is currently in flight. */
+    public static boolean isChecking() {
+        return checking;
+    }
+
+    /** @return progress of the {@code .mrpack} transfer, or {@code null} when none is running. */
+    @Nullable
+    public static DownloadProgress packProgress() {
+        return packProgress;
     }
 
     /** @return the most recent result of this session, or {@code null} before the first completion. */
@@ -99,7 +126,11 @@ public final class UpdateCheck {
     }
 
     private static CompletableFuture<Result> run(boolean notify) {
-        return GitHubClient.fetchLatestPackIndex(OWNER, REPO)
+        checking = true;
+        packProgress = null;
+        return GitHubClient.fetchLatestPackIndex(OWNER, REPO,
+                        (downloaded, total, bytesPerSecond) ->
+                                packProgress = new DownloadProgress(downloaded, total, bytesPerSecond))
                 .thenApply(UpdateCheck::prepare)
                 .thenApplyAsync(result -> {
                     latest = result;
@@ -110,7 +141,12 @@ public final class UpdateCheck {
                         }
                     }
                     return result;
-                }, Minecraft.getInstance());
+                }, Minecraft.getInstance())
+                .whenComplete((result, throwable) -> {
+                    checking = false;
+                    // The archive is parsed by now; keeping the bar at 100% would be misleading.
+                    packProgress = null;
+                });
     }
 
     /** Runs on a worker thread: refreshes the disk cache and hashes the installed files. */

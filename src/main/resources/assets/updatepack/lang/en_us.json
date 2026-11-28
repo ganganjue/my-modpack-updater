@@ -44,5 +44,7 @@
   "gui.updatepack.error.override_missing": "The pack archive is missing this override file",
   "gui.updatepack.error.pack_unavailable": "The temporary pack is unavailable, hit Refresh to check again",
   "gui.updatepack.summary.total": "Downloading updates… %s%% · %s",
-  "gui.updatepack.summary.total_percent": "Downloading updates… %s%%"
+  "gui.updatepack.summary.total_percent": "Downloading updates… %s%%",
+  "gui.updatepack.summary.fetching_pack": "Downloading pack… %s%% · %s",
+  "gui.updatepack.summary.fetching_pack_percent": "Downloading pack… %s%%"
 }

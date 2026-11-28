@@ -527,7 +527,8 @@ public class UpdatepackScreen extends Screen {
             }
         }
         if (this.refreshButton != null) {
-            this.refreshButton.active = !this.refreshing;
+            // A running check owns the (multi megabyte) transfer; a second one would only compete.
+            this.refreshButton.active = !this.refreshing && !UpdateCheck.isChecking();
         }
     }
 
@@ -556,6 +557,18 @@ public class UpdatepackScreen extends Screen {
             }
         }
 
+        DownloadProgress pack = UpdateCheck.packProgress();
+        if (!downloading && pack != null) {
+            // The archive is fetched before rows can be installed; without this the screen sits on
+            // "checking" for a whole minute on a slow line.
+            int percent = Math.min(100, (int) Math.floor(pack.fraction() * 100.0F));
+            if (pack.bytesPerSecond() > 0.0) {
+                return Component.translatable("gui.updatepack.summary.fetching_pack",
+                        String.valueOf(percent), formatSpeed(pack.bytesPerSecond()));
+            }
+            return Component.translatable("gui.updatepack.summary.fetching_pack_percent",
+                    String.valueOf(percent));
+        }
         if (downloading) {
             DownloadTotals totals = UpdateSession.totals();
             if (!totals.active()) {
@@ -632,14 +645,22 @@ public class UpdatepackScreen extends Screen {
      * <p>Hidden when nothing is downloading, so the header does not keep an empty groove.</p>
      */
     private void renderTotalBar(GuiGraphics graphics) {
+        float fraction;
         DownloadTotals totals = UpdateSession.totals();
-        if (!totals.active()) {
-            return;
+        if (totals.active()) {
+            fraction = totals.fraction();
+        } else {
+            // No per-file transfer running: the bar tracks the archive download instead.
+            DownloadProgress pack = UpdateCheck.packProgress();
+            if (pack == null || pack.total() <= 0) {
+                return;
+            }
+            fraction = pack.fraction();
         }
         int barWidth = Math.min(TOTAL_BAR_WIDTH, Math.max(80, this.width - 120));
         int barX = this.width / 2 - barWidth / 2;
         graphics.fill(barX, TOTAL_BAR_Y, barX + barWidth, TOTAL_BAR_Y + TOTAL_BAR_HEIGHT, BAR_TRACK_COLOR);
-        int filled = (int) (barWidth * totals.fraction());
+        int filled = (int) (barWidth * fraction);
         if (filled > 0) {
             graphics.fill(barX, TOTAL_BAR_Y, barX + filled, TOTAL_BAR_Y + TOTAL_BAR_HEIGHT, BAR_FILL_COLOR);
         }

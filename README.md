@@ -20,7 +20,7 @@
 
 ## 工作原理
 
-1. 启动时请求 `https://api.github.com/repos/{owner}/{repo}/releases/latest`，取第一个 `*.mrpack` asset 下载到临时文件
+1. 启动时请求 `https://api.github.com/repos/{owner}/{repo}/releases/latest`，取第一个 `*.mrpack` asset，下载到临时文件（几 MB 的包体会自动选最快的 GitHub 镜像，界面顶部显示包的下载百分比与速度）
 2. 用 `ZipInputStream` 读取包内的 `modrinth.index.json`，保留**所有** `env.client != "unsupported"` 的条目；再用 `ZipFile` 扫描包内的 `overrides/` 与 `client-overrides/`，把它们作为「随包文件」一并纳入，最后按路径分成模组 / 资源包 / 光影 / 配置四类
    - 去重优先级：`files[]` > `client-overrides/` > `overrides/`
    - 同目录同名文件，`client-overrides/` 的内容胜出
@@ -41,7 +41,8 @@
 - **多连接下载**：单个文件 ≥ 512 KB 时拆成最多 4 个 HTTP Range 分块并行拉取，最多 3 个文件同时下载；服务器不支持 Range 会自动回退单连接
 - **总进度与分项速度**：标题下方有一条整批进度条与 `正在下载更新… 45% · 3.4 MB/s`（所有在传文件的速度之和）；每行右侧显示该文件自己的实时速度，行内进度条显示该文件的百分比；**关掉界面不会中断下载**，直到游戏退出
 - **完整性校验**：每个文件下载后比对 SHA-512，不一致直接判失败，不会安装
-- **镜像自动测速**：每次检查完成后在后台探测直连与 3 个 GitHub 镜像的延迟，自动选用最快的；只对指向 `github.com` 的下载地址生效，指向 Modrinth CDN 时直连。界面没有单独按钮，底部信息行会显示当前下载源
+- **镜像自动测速**：整合包本体下载前会先探测直连与 3 个 GitHub 镜像，用最快的那个拉包；单文件下载同样会选源（只对 `github.com` 地址生效，Modrinth CDN 直连）。界面没有单独按钮，底部信息行会显示当前下载源
+- **包体进度**：整合包本体下载时顶部显示「正在下载整合包… 45% · 1.2 MB/s」，不会在几 MB 的传输中长时间无反馈；超时上限 10 分钟，失败会回退直连
 
 ## 玩家怎么用
 
@@ -107,6 +108,7 @@ gh release create v1.0.0 ./pack.mrpack \
 | `Latest release of OWNER/REPO has no .mrpack asset` | Release 里没有以 `.mrpack` 结尾的附件，或该 Release 还是草稿 / pre-release |
 | `Could not fetch the pack index from OWNER/REPO` / `is not a valid modpack: modrinth.index.json missing` | 上传的不是 mrpack（比如把 `.zip` 改了后缀），或下载被网络中断 |
 | 界面一直“检查更新失败”，但仓库看着没问题 | 客户端装的还是旧 jar（没换 `updatepack-*.jar`），或 GitHub API 被网络拦截 |
+| 界面顶部停在“正在下载整合包 12%”，很久不动 | 包体较大且线路慢；新版本会显示百分比与速度，并在失败时回退直连。可确认 `%TEMP%/updatepack-*.mrpack` 是否在增大 |
 
 > 目前不支持运行时切换地址（没有配置文件）。如果确实需要“玩家自己填地址”，那要另做功能，不是改文档能解决的。
 
@@ -151,6 +153,8 @@ gh release create v1.0.0 ./pack.mrpack \
 - `backupBeforeReplace`：`true` 表示先**复制**旧文件到备份再覆盖（配置类），`false` 表示先**移动**旧文件（模组 / 资源包 / 光影）
 
 顶层可选 `tempMrpackPath`：本次更新用到的临时 `.mrpack` 绝对路径。早期服务在全部条目应用成功后删除它；只有文件名形如 `updatepack-*.mrpack` 且确实位于系统临时目录时才会删除，避免被恶意 plan 利用。
+
+条目对应的 staging 文件如果不存在（被手工删除、或来自更早版本遗留的旧 plan），该条目会被**丢弃**并汇总一条 warn：plan 只在文件暂存成功后才写入，文件不在就意味着永远无法应用，留着只会让 plan 和它的告警永久存在。
 
 下载用到的临时 `.mrpack` 放在系统临时目录，关闭更新界面时删除。
 
