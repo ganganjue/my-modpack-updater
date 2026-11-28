@@ -11,7 +11,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `updatepack-<version>.jar` | 客户端界面：拉取 `.mrpack`、解析索引、比较与下载 |
+| `updatepack-<version>.jar` | 客户端界面：拉取 `.mrpack`、解析索引、比较与下载（模组 / 资源包 / 光影 / 配置） |
 | `updatepack-earlyservice-<version>.jar` | FancyModLoader 早期服务（SPI），在模组加载前把上次下载的更新应用进 `mods/` |
 
 两个都要放进 `mods/`。
@@ -21,17 +21,18 @@
 ## 工作原理
 
 1. 启动时请求 `https://api.github.com/repos/{owner}/{repo}/releases/latest`，取第一个 `*.mrpack` asset 下载到临时文件
-2. 用 `ZipInputStream` 读取包内的 `modrinth.index.json`（阶段 A 只处理 `path` 以 `mods/` 开头的条目，`env.client == "unsupported"` 的条目跳过）
-3. 与本地 `mods/` 比对：文件不存在 → **新增**；SHA-512 不一致 → **替换**；一致 → 已是最新
-4. 下载到 `modpack-update-staging/`，校验 SHA-512，写入 `update-plan.json`
-5. 下次启动，早期服务按计划替换文件，旧文件进 `modpack-update-backup/`
+2. 用 `ZipInputStream` 读取包内的 `modrinth.index.json`，保留**所有** `env.client != "unsupported"` 的条目，按路径分成模组 / 资源包 / 光影 / 配置四类
+3. 与本地游戏目录逐条比对：文件不存在 → **新增**；SHA-512 不一致 → **替换**；一致 → 已是最新
+4. 下载到 `modpack-update-staging/<原路径>`（保留目录结构），校验 SHA-512，写入 `update-plan.json`
+5. 下次启动，早期服务按计划替换文件：旧文件进 `modpack-update-backup/<原路径>`
 
 `.mrpack` 里没有单个模组的版本号，所以**判断依据是文件哈希**，界面显示“新增 / 替换 + 文件大小”，不显示版本号。
 
 ## 功能
 
 - **启动时检查一次**：主菜单「整合包更新」按钮下方显示 —— 发现 N 个模组更新 / 已下载 N 个，重启游戏生效 / 正在后台下载 / 所有模组已是最新 / 检查失败
-- **分类 Tab**：模组 / 资源包 / 光影 / 配置。阶段 A 只有「模组」有数据，其余显示“暂无此类更新”
+- **分类 Tab**：模组 / 资源包 / 光影 / 配置，四类都是真实数据；Tab 上显示该分类可更新条目数，「更新此分类」只作用于当前 Tab
+- **配置安全**：`config/` 等配置文件的旧版本是**复制**到备份目录（不是移走），替换失败也不会丢玩家的本地设置
 - **索引缓存**：解析结果写入 `updatepack-pack-cache.json`，界面秒开；只有点「刷新」才重新请求
 - **多连接下载**：单个文件 ≥ 512 KB 时拆成最多 4 个 HTTP Range 分块并行拉取，最多 3 个文件同时下载；服务器不支持 Range 会自动回退单连接
 - **进度与速度**：每行显示进度条 + `下载中 42% · 1.2 MB/s`；**关掉界面不会中断下载**，直到游戏退出
@@ -49,8 +50,9 @@
 
 1. **打包 `.mrpack`**：用 Modrinth 的整合包格式（Modrinth 网页导出、`packwiz mr export`、`mrpack` 相关工具均可）。关键要求：
    - 根目录有 `modrinth.index.json`
-   - `files[]` 里每个模组条目要有 `path`（如 `mods/create-6.0.6.jar`）、`hashes.sha512`、`downloads[]`
-   - 需要客户端安装的模组 `env.client` 填 `required`（或省略），服务器专用填 `unsupported`
+   - `files[]` 里每个条目要有 `path`（如 `mods/create-6.0.6.jar`、`config/foo.toml`）、`hashes.sha512`、`downloads[]`
+   - 需要客户端安装的条目 `env.client` 填 `required`（或省略），服务器专用填 `unsupported`（这类会被跳过）
+   - 路径决定分类：`mods/`、`resourcepacks/`、`shaderpacks/` 以外的都进「配置」Tab，并按配置策略备份
 2. **上传到 GitHub Release**：把 `.mrpack` 作为 asset 上传。模组会取 release 里**第一个以 `.mrpack` 结尾**的 asset。文件名建议固定（如 `pack.mrpack`），方便排查。
 3. **配置仓库**：`src/main/java/com/example/updatepack/client/UpdateCheck.java` 顶部的 `OWNER` / `REPO`（当前默认 `ganganjue` / `Updatepack`）。
 
@@ -61,9 +63,25 @@
 | 路径 | 说明 |
 | --- | --- |
 | `updatepack-pack-cache.json` | 上次成功解析的包索引 + 时间戳（换仓库后自动失效） |
-| `modpack-update-staging/` | 已下载待应用的 jar，应用后清空并删除目录 |
-| `modpack-update-backup/` | 被替换掉的旧 jar，可手工回滚 |
-| `update-plan.json` | 待应用的替换计划（含 `path` 目标），早期服务读完即删 |
+| `modpack-update-staging/` | 已下载待应用的文件，按包的目录结构存放（`mods/…`、`config/…`）；全部应用后连同空目录一起删除 |
+| `modpack-update-backup/` | 被替换掉的旧文件，同样保留目录结构，可手工回滚 |
+| `update-plan.json` | 待应用的替换计划，早期服务读完即删 |
+
+`update-plan.json` 的单条记录：
+
+```json
+{
+  "path": "config/foo.toml",
+  "oldFile": "foo.toml",
+  "newFile": "foo.toml",
+  "kind": "CONFIG",
+  "backupBeforeReplace": true
+}
+```
+
+- `path` 相对游戏目录，永远是 `/` 分隔，不含 `..`；早期服务会再做一次 `normalize()` + `startsWith(gamedir)` 校验
+- `kind`：`MOD` / `RESOURCE_PACK` / `SHADER` / `CONFIG`
+- `backupBeforeReplace`：`true` 表示先**复制**旧文件到备份再覆盖（配置类），`false` 表示先**移动**旧文件（模组 / 资源包 / 光影）
 
 下载用到的临时 `.mrpack` 放在系统临时目录，关闭更新界面时删除。
 
@@ -86,7 +104,7 @@
 - `earlyservice` 不能自我更新，只能随版本手动分发
 - 更新一律在下次启动生效，必须重启
 - 下载中途退出游戏，未完成的 `*.tmp` 会留在 staging，下次重新下载
-- 阶段 A 只处理 `mods/`；资源包 / 光影 / 配置的 Tab 目前恒为空
+- 配置被覆盖后只能从 `modpack-update-backup/config/…` 手工恢复；整合包作者若把玩家私人设置放进了 `files[]`，每次更新都会覆盖它
 
 ## 许可
 

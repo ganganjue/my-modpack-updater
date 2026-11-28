@@ -8,7 +8,6 @@
   "gui.updatepack.button.pending": "已下载",
   "gui.updatepack.button.retry": "重试",
   "gui.updatepack.button.uptodate": "已是最新",
-  "gui.updatepack.button.update_all": "全部更新",
   "gui.updatepack.button.recheck": "重新检查",
   "gui.updatepack.button.close": "关闭",
   "gui.updatepack.hint.pending": "需要重启游戏才能生效",
@@ -26,12 +25,12 @@
   "gui.updatepack.source.cached_long": "缓存超过 1 小时",
   "gui.updatepack.source.line": "%s · 下载源：%s · %s ms",
   "gui.updatepack.source.line_plain": "下载源：%s · %s ms",
-  "gui.updatepack.main_menu.updates": "发现 %s 个模组更新",
-  "gui.updatepack.main_menu.up_to_date": "所有模组已是最新",
+  "gui.updatepack.main_menu.updates": "发现 %s 个更新",
+  "gui.updatepack.main_menu.up_to_date": "所有内容已是最新",
   "gui.updatepack.main_menu.failed": "检查更新失败",
   "gui.updatepack.toast.title": "整合包更新",
-  "gui.updatepack.toast.updates": "发现 %s 个可更新的模组，点击「整合包更新」查看",
-  "gui.updatepack.main_menu.restart": "已下载 %s 个模组更新，重启游戏生效",
+  "gui.updatepack.toast.updates": "发现 %s 个可更新的内容，点击「整合包更新」查看",
+  "gui.updatepack.main_menu.restart": "已下载 %s 个更新，重启游戏生效",
   "gui.updatepack.main_menu.downloading": "正在后台下载更新...",
   "gui.updatepack.tab.mods": "模组",
   "gui.updatepack.tab.resourcepacks": "资源包",
@@ -39,5 +38,7 @@
   "gui.updatepack.tab.configs": "配置",
   "gui.updatepack.empty": "暂无此类更新",
   "gui.updatepack.marker.new": "新增",
-  "gui.updatepack.marker.replace": "替换"
+  "gui.updatepack.marker.replace": "替换",
+  "gui.updatepack.button.update_category": "更新此分类",
+  "gui.updatepack.tab.config_warning": "配置更新会覆盖你的本地设置，原文件会自动备份到 backup 目录"
 }

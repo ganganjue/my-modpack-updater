@@ -29,6 +29,10 @@ import net.neoforged.neoforgespi.locating.IModFileCandidateLocator;
  * launch stage 0, long before mod discovery. The provider is registered through
  * {@code META-INF/services/net.neoforged.neoforgespi.locating.IModFileCandidateLocator}.</p>
  *
+ * <p>Besides mods it also applies resource packs, shaders and config files: every entry carries the
+ * path it targets, so the service never has to guess. Config entries are backed up by copying, the
+ * rest by moving.</p>
+ *
  * <p>It is intentionally <b>not</b> a mod: no {@code @Mod}, no {@code neoforge.mods.toml}. Anything
  * that goes wrong is logged and swallowed - a broken update must never block the game from
  * starting.</p>
@@ -39,6 +43,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
     private static final String TAG = "[updatepack]";
 
     private static final String PLAN_FILE = "update-plan.json";
+    /** Used only as the fallback target of legacy plans that carry no {@code path}. */
     private static final String MODS_DIR = "mods";
     private static final String STAGING_DIR = "modpack-update-staging";
     private static final String BACKUP_DIR = "modpack-update-backup";
@@ -105,18 +110,32 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
             allApplied &= applyEntry(entry, gameDir, stagingDir, backupDir);
         }
 
-        // Leave no empty folder behind once everything has been moved out of it.
-        deleteIfEmpty(stagingDir);
+        // Leave no empty folders behind once everything has been moved out of them. Staging now
+        // mirrors the pack layout, so a single empty check on the root would almost never fire.
+        deleteEmptyDirectories(stagingDir);
 
         if (allApplied) {
             deleteQuietly(planFile);
-            LOGGER.info("{} applied {} mod update(s) from {}", TAG, entries.size(), PLAN_FILE);
+            LOGGER.info("{} applied {} update(s) from {}", TAG, entries.size(), PLAN_FILE);
         } else {
             LOGGER.warn("{} some updates could not be applied; keeping {} for the next launch", TAG, planFile);
         }
     }
 
-    /** @return {@code true} when the entry no longer needs to be retried. Never throws. */
+    /**
+     * Applies one plan entry.
+     *
+     * <p>Two strategies, chosen by {@code backupBeforeReplace}:</p>
+     * <ul>
+     *   <li><b>configs</b> - the local file is <em>copied</em> into the backup folder and stays in
+     *       place until the staged file replaced it successfully. A player's own settings are never
+     *       lost, even if the move to the target fails halfway.</li>
+     *   <li><b>everything else</b> - the local file is <em>moved</em> into the backup folder, which
+     *       also frees the file handle on Windows before the new one lands.</li>
+     * </ul>
+     *
+     * @return {@code true} when the entry no longer needs to be retried. Never throws.
+     */
     private static boolean applyEntry(Entry entry, Path gameDir, Path stagingDir, Path backupDir) {
         try {
             if (!isSafeFileName(entry.oldFile()) || !isSafeFileName(entry.newFile())) {
@@ -126,32 +145,47 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
 
             String relativePath = entry.path() != null ? entry.path() : MODS_DIR + "/" + entry.oldFile();
             Path target = gameDir.resolve(relativePath).normalize();
-            if (!isSafeRelativePath(relativePath) || !target.startsWith(gameDir)) {
+            if (!isSafeRelativePath(relativePath) || !target.startsWith(gameDir) || target.equals(gameDir)) {
                 LOGGER.error("{} refusing plan entry outside the game directory: {}", TAG, entry);
                 return true;
             }
 
-            Path stagedJar = stagingDir.resolve(entry.newFile());
-            Path backupJar = backupDir.resolve(entry.oldFile());
-
-            if (!Files.isRegularFile(stagedJar)) {
-                LOGGER.warn("{} staged jar {} is missing; skipping {}", TAG, stagedJar, entry);
+            // Staged files keep the pack layout; plans written before that change kept them flat,
+            // so the bare file name is still accepted as a fallback.
+            Path staged = stagingDir.resolve(relativePath).normalize();
+            if (!Files.isRegularFile(staged)) {
+                Path flat = stagingDir.resolve(entry.newFile()).normalize();
+                if (Files.isRegularFile(flat) && flat.startsWith(stagingDir)) {
+                    staged = flat;
+                }
+            }
+            if (!staged.startsWith(stagingDir) || !Files.isRegularFile(staged)) {
+                LOGGER.warn("{} staged file for {} is missing; skipping {}", TAG, relativePath, entry);
                 return false; // keep the entry so a later download can still apply it
             }
 
-            Path parent = target.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            Files.createDirectories(backupDir);
-
-            if (Files.isRegularFile(target)) {
-                Files.move(target, backupJar, StandardCopyOption.REPLACE_EXISTING);
-                LOGGER.debug("{} backed up {} to {}", TAG, entry.oldFile(), backupJar);
+            Path backup = backupDir.resolve(relativePath).normalize();
+            if (!backup.startsWith(backupDir)) {
+                LOGGER.error("{} refusing backup path outside the backup directory: {}", TAG, entry);
+                return true;
             }
 
-            Files.move(stagedJar, target, StandardCopyOption.REPLACE_EXISTING);
-            LOGGER.info("{} replaced {} with staged {}", TAG, relativePath, entry.newFile());
+            Files.createDirectories(backup.getParent());
+            Files.createDirectories(target.getParent());
+
+            if (entry.backupBeforeReplace()) {
+                if (Files.isRegularFile(target)) {
+                    Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
+                    LOGGER.debug("{} copied {} to {} before replacing it", TAG, relativePath, backup);
+                }
+            } else if (Files.isRegularFile(target)) {
+                Files.move(target, backup, StandardCopyOption.REPLACE_EXISTING);
+                LOGGER.debug("{} moved {} to {}", TAG, relativePath, backup);
+            }
+
+            Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING);
+            LOGGER.info("{} applied {} ({}) from staged {}", TAG, relativePath,
+                    entry.kind() == null ? "UNKNOWN" : entry.kind(), entry.newFile());
             return true;
         } catch (Exception e) {
             LOGGER.error("{} apply update failed for {}", TAG, entry, e);
@@ -194,12 +228,26 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                     LOGGER.warn("{} skipping malformed plan entry: {}", TAG, object);
                     continue;
                 }
-                entries.add(new Entry(oldFile, newFile, stringField(object, "path")));
+                entries.add(new Entry(oldFile, newFile, stringField(object, "path"),
+                        stringField(object, "kind"), booleanField(object, "backupBeforeReplace")));
             }
             return entries;
         } catch (IOException | RuntimeException e) {
             LOGGER.warn("{} could not read update plan {}", TAG, planFile, e);
             return null;
+        }
+    }
+
+    /** Missing or non-boolean values default to {@code false}, i.e. the move strategy. */
+    private static boolean booleanField(JsonObject object, String name) {
+        JsonElement element = object.get(name);
+        if (element == null || element.isJsonNull() || !element.isJsonPrimitive()) {
+            return false;
+        }
+        try {
+            return element.getAsBoolean();
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 
@@ -229,29 +277,38 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
         }
     }
 
-    /** Removes {@code dir} when it exists and holds no entries; an in-use folder is left alone. */
-    private static void deleteIfEmpty(Path dir) {
-        try {
-            if (!Files.isDirectory(dir)) {
-                return;
-            }
-            try (var entries = Files.list(dir)) {
-                if (entries.findAny().isPresent()) {
-                    LOGGER.debug("{} staging folder {} still has content, keeping it", TAG, dir);
-                    return;
+    /**
+     * Deletes {@code root} and every empty subtree below it, deepest first.
+     *
+     * <p>A folder that still holds something is kept, so a partially applied plan never loses the
+     * files it still needs.</p>
+     */
+    private static void deleteEmptyDirectories(Path root) {
+        if (!Files.isDirectory(root)) {
+            return;
+        }
+        try (var walk = Files.walk(root)) {
+            // Deepest first: deleting a child may make its parent empty in the same pass.
+            for (Path dir : walk.filter(Files::isDirectory).sorted(java.util.Comparator.reverseOrder()).toList()) {
+                try (var entries = Files.list(dir)) {
+                    if (entries.findAny().isPresent()) {
+                        continue;
+                    }
                 }
+                Files.delete(dir);
+                LOGGER.debug("{} removed empty staging folder {}", TAG, dir);
             }
-            Files.delete(dir);
-            LOGGER.info("{} removed empty staging folder {}", TAG, dir);
         } catch (IOException e) {
-            LOGGER.warn("{} could not remove the staging folder {}", TAG, dir, e);
+            LOGGER.warn("{} could not clean up the staging folder {}", TAG, root, e);
         }
     }
 
-    private record Entry(String oldFile, String newFile, String path) {
+    private record Entry(String oldFile, String newFile, String path, String kind,
+                         boolean backupBeforeReplace) {
         @Override
         public String toString() {
-            return this.oldFile + " -> " + this.newFile;
+            String relative = this.path != null ? this.path : MODS_DIR + "/" + this.oldFile;
+            return relative + " <- " + this.newFile + " (" + (this.kind == null ? "?" : this.kind) + ")";
         }
     }
 }

@@ -22,6 +22,7 @@ import org.slf4j.Logger;
 import com.example.updatepack.client.ui.ModUpdateItem;
 import com.example.updatepack.client.ui.UpdateStatus;
 import com.example.updatepack.network.GitHubMirror;
+import com.example.updatepack.network.PackCategory;
 import com.example.updatepack.plan.PlanEntry;
 import com.example.updatepack.plan.UpdatePlanStore;
 import com.mojang.logging.LogUtils;
@@ -29,15 +30,15 @@ import com.mojang.logging.LogUtils;
 /**
  * Bounded background executor for staged downloads.
  *
- * <p>At most {@value #MAX_CONCURRENT_DOWNLOADS} jars are transferred at the same time; further
+ * <p>At most {@value #MAX_CONCURRENT_DOWNLOADS} files are transferred at the same time; further
  * items wait in the pool queue. Every {@code onDone} callback is dispatched through
  * {@code callbackExecutor}, which the client passes as {@code Minecraft.getInstance()}, so touching
  * widgets from a callback is safe.</p>
  *
  * <p>The queue belongs to the game session, not to a screen: transfers keep running after the
  * update screen is closed and are only stopped when the game exits (the threads are daemons).
- * Only jars that need work are queued, the staging directory is the sole write target, and
- * {@code mods/} is never touched.</p>
+ * Only entries that need work are queued, the staging directory is the sole write target, and the
+ * live game folders are never touched.</p>
  */
 public final class DownloadQueue {
     private static final Logger LOGGER = LogUtils.getLogger();
@@ -103,7 +104,7 @@ public final class DownloadQueue {
     public CompletableFuture<Void> submitOne(ModUpdateItem item, StagingManager staging,
                                             UpdatePlanStore plan, Consumer<ModUpdateItem> onDone) {
         if (this.pool.isShutdown()) {
-            LOGGER.warn("Download queue is shut down; ignoring request for {}", item.fileName());
+            LOGGER.warn("Download queue is shut down; ignoring request for {}", item.path());
             return CompletableFuture.completedFuture(null);
         }
         return this.enqueue(List.of(item), staging, plan, onDone);
@@ -144,7 +145,7 @@ public final class DownloadQueue {
                         onDone.accept(finished);
                     } catch (RuntimeException e) {
                         // A broken callback must not cancel the rest of the batch.
-                        LOGGER.warn("Download callback failed for {}", item.fileName(), e);
+                        LOGGER.warn("Download callback failed for {}", item.path(), e);
                     }
                     return null;
                 }, this.callbackExecutor);
@@ -166,12 +167,17 @@ public final class DownloadQueue {
         };
 
         try {
-            staging.downloadToStaging(item.fileName(), downloadUrl, item.sha512(), this.mirror, progress);
-            plan.appendEntry(new PlanEntry(item.fileName(), item.fileName(), item.path()));
-            LOGGER.info("Staged {}", item.fileName());
+            staging.downloadToStaging(item.path(), downloadUrl, item.sha512(), this.mirror, progress);
+            plan.appendEntry(new PlanEntry(
+                    item.path(),
+                    item.fileName(),
+                    item.fileName(),
+                    item.category().planKind(),
+                    item.category() == PackCategory.CONFIGS));
+            LOGGER.info("Staged {}", item.path());
             return item.withStatus(UpdateStatus.PENDING_RESTART, null);
         } catch (IOException | RuntimeException e) {
-            LOGGER.warn("Failed to stage {}", item.fileName(), e);
+            LOGGER.warn("Failed to stage {}", item.path(), e);
             return item.withStatus(UpdateStatus.FAILED, messageOf(e));
         }
     }

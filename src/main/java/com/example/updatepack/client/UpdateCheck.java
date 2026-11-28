@@ -14,6 +14,7 @@ import com.example.updatepack.Updatepack;
 import com.example.updatepack.client.ui.ModUpdateItem;
 import com.example.updatepack.client.ui.UpdateStatus;
 import com.example.updatepack.network.GitHubClient;
+import com.example.updatepack.network.PackCategory;
 import com.example.updatepack.network.PackFile;
 import com.example.updatepack.network.PackIndex;
 import com.example.updatepack.util.Hashing;
@@ -109,22 +110,31 @@ public final class UpdateCheck {
     }
 
     /**
-     * Builds the rows for one index against the local {@code mods/} folder.
+     * Builds the rows for one index against the local game directory.
      *
-     * <p>Blocking (it hashes local jars); call it from a worker thread. The size from the index is
-     * used as a cheap pre-check so unchanged files usually need no hashing at all.</p>
+     * <p>Every pack path is resolved against the game directory, so mods, resource packs, shaders
+     * and configs are all handled the same way. Blocking (it hashes local files); call it from a
+     * worker thread. The size from the index is used as a cheap pre-check so unchanged files
+     * usually need no hashing at all.</p>
      */
     public static List<ModUpdateItem> buildItems(PackIndex index) {
-        Path modsDir = FMLPaths.MODSDIR.get();
+        Path gameDir = FMLPaths.GAMEDIR.get();
         List<ModUpdateItem> items = new ArrayList<>(index.files().size());
         for (PackFile file : index.files()) {
             String fileName = file.fileName();
-            Path local = modsDir.resolve(fileName);
+            Path local = gameDir.resolve(file.path().replace('\\', '/')).normalize();
+            if (!local.startsWith(gameDir)) {
+                // The parser already rejects such entries; this is the last line of defence before
+                // a path is stored in a plan the early service will follow.
+                Updatepack.LOGGER.warn("Ignoring pack entry outside the game directory: {}", file.path());
+                continue;
+            }
             boolean installed = Files.isRegularFile(local);
             boolean upToDate = installed && matches(local, file.sha512(), file.fileSize());
             items.add(new ModUpdateItem(
                     file.path(),
                     fileName,
+                    PackCategory.of(file.path()),
                     file.sha512(),
                     file.downloads(),
                     file.fileSize(),

@@ -44,9 +44,13 @@ import net.neoforged.fml.loading.FMLPaths;
  * transfer, fall back to a plain single-stream download. Progress and speed are reported to the
  * caller so the screen can draw a progress bar.</p>
  *
- * <p>Nothing is written into {@code mods/} here: the staged jar and the update plan are applied by
- * the early service on the next launch. All methods are blocking and are meant to run on a worker
- * thread.</p>
+ * <p>Staged files keep the pack's folder layout under the staging directory
+ * ({@code staging/mods/...}, {@code staging/config/...}), so the early service can move a whole
+ * subtree back without guessing where a file belongs.</p>
+ *
+ * <p>Nothing is written outside the staging directory here: the staged files and the update plan
+ * are applied by the early service on the next launch. All methods are blocking and are meant to
+ * run on a worker thread.</p>
  */
 public final class StagingManager {
     private static final Logger LOGGER = LogUtils.getLogger();
@@ -89,28 +93,38 @@ public final class StagingManager {
     /**
      * Downloads one pack file into the staging directory and verifies its SHA-512.
      *
-     * @param fileName        bare file name from the pack entry
+     * <p>The staged copy keeps the pack layout: {@code config/foo.toml} lands in
+     * {@code staging/config/foo.toml}, so the early service can apply it by relative path alone.</p>
+     *
+     * @param path            pack relative path, e.g. {@code mods/create.jar}
      * @param downloadUrl     URL taken from the pack index ({@code files[].downloads}) as-is
      * @param expectedSha512  SHA-512 from the pack index, lower case hex
      * @return the staged file (inside {@link #getStagingDir()})
-     * @throws IOException on a failed transfer, a missing hash, a mismatch, or an unusable file name;
+     * @throws IOException on a failed transfer, a missing hash, a mismatch, or an unusable path;
      *                     the temporary file is always removed on failure
      */
-    public Path downloadToStaging(String fileName, String downloadUrl, String expectedSha512,
+    public Path downloadToStaging(String path, String downloadUrl, String expectedSha512,
                                   GitHubMirror mirror, @Nullable Consumer<DownloadProgress> listener) throws IOException {
-        String safeName = requireSafeFileName(fileName);
+        String relativePath = requireSafeRelativePath(path);
         if (expectedSha512 == null || expectedSha512.isBlank()) {
-            throw new IOException("Pack entry for " + safeName + " has no sha512; refusing to stage an unverified file");
+            throw new IOException("Pack entry for " + relativePath
+                    + " has no sha512; refusing to stage an unverified file");
         }
         if (downloadUrl == null || downloadUrl.isBlank()) {
-            throw new IOException("Pack entry for " + safeName + " has no download url");
+            throw new IOException("Pack entry for " + relativePath + " has no download url");
         }
         String url = mirror.apply(downloadUrl.trim());
 
         Path staging = this.getStagingDir();
-        Files.createDirectories(staging);
-        Path target = staging.resolve(safeName);
-        Path temp = staging.resolve(safeName + TEMP_SUFFIX);
+        Path target = staging.resolve(relativePath).normalize();
+        if (!target.startsWith(staging)) {
+            throw new IOException("Refusing path outside the staging directory: " + path);
+        }
+        Path parent = target.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Path temp = target.resolveSibling(target.getFileName() + TEMP_SUFFIX);
 
         boolean staged = false;
         try {
@@ -118,13 +132,13 @@ public final class StagingManager {
 
             String actualHash = Hashing.sha512(temp);
             if (!actualHash.equalsIgnoreCase(expectedSha512.trim())) {
-                throw new IOException("SHA-512 mismatch for " + safeName
+                throw new IOException("SHA-512 mismatch for " + relativePath
                         + ": expected " + expectedSha512 + " but got " + actualHash);
             }
 
             moveIntoPlace(temp, target);
             staged = true;
-            LOGGER.info("Staged {} ({} bytes)", safeName, Files.size(target));
+            LOGGER.info("Staged {} ({} bytes)", relativePath, Files.size(target));
             return target;
         } finally {
             if (!staged) {
@@ -373,18 +387,28 @@ public final class StagingManager {
     }
 
     /**
-     * Rejects path tricks in a manifest supplied file name: only a bare file name is allowed, so
-     * nothing can be written outside the staging directory.
+     * Rejects path tricks in a pack supplied path.
+     *
+     * <p>Only a relative, forward slashed path is accepted: no drive letters, no absolute roots and
+     * no {@code ..} segment, so a download can never land outside the staging directory.</p>
      */
-    private static String requireSafeFileName(String fileName) throws IOException {
-        if (fileName == null || fileName.isBlank()) {
-            throw new IOException("Pack entry has an empty file name");
+    private static String requireSafeRelativePath(String path) throws IOException {
+        if (path == null || path.isBlank()) {
+            throw new IOException("Pack entry has an empty path");
         }
-        if (fileName.indexOf('/') >= 0 || fileName.indexOf('\\') >= 0
-                || fileName.equals(".") || fileName.equals("..")) {
-            throw new IOException("Refusing unsafe file name in the pack: " + fileName);
+        String slashed = path.replace('\\', '/').trim();
+        while (slashed.startsWith("./")) {
+            slashed = slashed.substring(2);
         }
-        return fileName;
+        if (slashed.startsWith("/") || slashed.indexOf(':') >= 0) {
+            throw new IOException("Refusing absolute path in the pack: " + path);
+        }
+        for (String segment : slashed.split("/")) {
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
+                throw new IOException("Refusing unsafe path in the pack: " + path);
+            }
+        }
+        return slashed;
     }
 
     private static void deleteQuietly(Path path) {

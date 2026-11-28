@@ -36,10 +36,11 @@ import net.minecraft.network.chat.Component;
 /**
  * Modpack update screen.
  *
- * <p>Shows one category at a time; stage A only fills the mods tab. All state lives in
+ * <p>Shows one category at a time - mods, resource packs, shaders or configs - and every tab holds
+ * real data: the pack index is kept whole and grouped locally. All state lives in
  * {@link UpdateSession}, so closing this screen neither interrupts downloads nor loses their
- * progress. {@code mods/} is never written here: the staged jars plus {@code update-plan.json} are
- * applied by the early service on the next launch.</p>
+ * progress. Nothing outside the staging directory is written here: the staged files plus
+ * {@code update-plan.json} are applied by the early service on the next launch.</p>
  */
 public class UpdatepackScreen extends Screen {
     private static final Component TITLE = Component.translatable("gui.updatepack.update_screen.title");
@@ -51,7 +52,7 @@ public class UpdatepackScreen extends Screen {
     private static final Component SUMMARY_ALL_PENDING = Component.translatable("gui.updatepack.summary.all_pending");
     private static final Component SUMMARY_PARTIAL_FAILED = Component.translatable("gui.updatepack.summary.partial_failed");
     private static final Component SUMMARY_UP_TO_DATE = Component.translatable("gui.updatepack.summary.up_to_date");
-    private static final Component BUTTON_UPDATE_ALL = Component.translatable("gui.updatepack.button.update_all");
+    private static final Component BUTTON_UPDATE_CATEGORY = Component.translatable("gui.updatepack.button.update_category");
     private static final Component BUTTON_RECHECK = Component.translatable("gui.updatepack.button.recheck");
     private static final Component BUTTON_PROBE = Component.translatable("gui.updatepack.button.probe");
     private static final Component BUTTON_REFRESH = Component.translatable("gui.updatepack.button.refresh");
@@ -60,6 +61,7 @@ public class UpdatepackScreen extends Screen {
     private static final Component SOURCE_CACHED_LONG = Component.translatable("gui.updatepack.source.cached_long");
     private static final Component MARKER_NEW = Component.translatable("gui.updatepack.marker.new");
     private static final Component MARKER_REPLACE = Component.translatable("gui.updatepack.marker.replace");
+    private static final Component CONFIG_WARNING = Component.translatable("gui.updatepack.tab.config_warning");
 
     private static final Map<PackCategory, Component> TAB_LABELS = createTabLabels();
 
@@ -67,9 +69,13 @@ public class UpdatepackScreen extends Screen {
     private static final int SUMMARY_Y = 34;
     private static final int TABS_Y = 46;
     private static final int TAB_HEIGHT = 18;
-    private static final int TAB_WIDTH = 72;
+    /** Upper bound for a tab button; the real width shrinks on narrow windows. */
+    private static final int TAB_MAX_WIDTH = 90;
+    private static final int TAB_MIN_WIDTH = 60;
     private static final int TAB_GAP = 4;
     private static final int LIST_TOP = 68;
+    /** Room reserved above the list for the config warning line. */
+    private static final int WARNING_HEIGHT = 14;
     private static final int FOOTER_HEIGHT = 40;
 
     private static final int ENTRY_HEIGHT = 36;
@@ -80,11 +86,14 @@ public class UpdatepackScreen extends Screen {
     private static final int TEXT_COLOR = 0xFFFFFFFF;
     private static final int SUBTLE_TEXT_COLOR = 0xFFA0A0A0;
     private static final int ERROR_TEXT_COLOR = 0xFFFF6B6B;
+    private static final int WARNING_TEXT_COLOR = 0xFFFFC85C;
 
     private final StagingManager stagingManager = new StagingManager();
     private final UpdatePlanStore planStore = new UpdatePlanStore();
     private final PackIndexCache packCache = new PackIndexCache();
     private final Map<PackCategory, Button> tabButtons = new EnumMap<>(PackCategory.class);
+    /** Rows per tab, rebuilt from the session; the lists never share storage. */
+    private final Map<PackCategory, List<String>> grouped = new EnumMap<>(PackCategory.class);
 
     private PackCategory currentCategory = PackCategory.MODS;
     /** Guards the cache/fetch kick-off in {@link #init()}, which also runs on window resize. */
@@ -110,6 +119,8 @@ public class UpdatepackScreen extends Screen {
     private Button primaryButton;
     @Nullable
     private Button refreshButton;
+    /** Y the list was last laid out at, so the config warning can shift it without re-creating it. */
+    private int appliedListTop = LIST_TOP;
 
     public UpdatepackScreen() {
         super(TITLE);
@@ -129,24 +140,30 @@ public class UpdatepackScreen extends Screen {
         super.init();
 
         this.tabButtons.clear();
+        this.grouped.clear();
         PackCategory[] categories = PackCategory.values();
-        int totalWidth = categories.length * TAB_WIDTH + (categories.length - 1) * TAB_GAP;
+        for (PackCategory category : categories) {
+            this.grouped.put(category, List.of());
+        }
+        int tabWidth = tabWidth();
+        int totalWidth = categories.length * tabWidth + (categories.length - 1) * TAB_GAP;
         int tabX = this.width / 2 - totalWidth / 2;
         for (PackCategory category : categories) {
             Button tab = this.addRenderableWidget(Button.builder(TAB_LABELS.get(category),
                             button -> this.switchCategory(category))
-                    .bounds(tabX, TABS_Y, TAB_WIDTH, TAB_HEIGHT)
+                    .bounds(tabX, TABS_Y, tabWidth, TAB_HEIGHT)
                     .build());
             this.tabButtons.put(category, tab);
-            tabX += TAB_WIDTH + TAB_GAP;
+            tabX += tabWidth + TAB_GAP;
         }
 
-        int listHeight = Math.max(ENTRY_HEIGHT * 2, this.height - LIST_TOP - FOOTER_HEIGHT);
+        this.appliedListTop = this.listTop();
+        int listHeight = Math.max(ENTRY_HEIGHT * 2, this.height - this.appliedListTop - FOOTER_HEIGHT);
         this.modList = this.addRenderableWidget(
-                new ModList(this, this.minecraft, this.width, listHeight, LIST_TOP, ENTRY_HEIGHT));
+                new ModList(this, this.minecraft, this.width, listHeight, this.appliedListTop, ENTRY_HEIGHT));
 
         int footerY = this.height - 28;
-        this.primaryButton = this.addRenderableWidget(Button.builder(BUTTON_UPDATE_ALL, button -> this.onPrimaryPressed())
+        this.primaryButton = this.addRenderableWidget(Button.builder(BUTTON_UPDATE_CATEGORY, button -> this.onPrimaryPressed())
                 .bounds(this.width / 2 - 124, footerY, 120, BUTTON_HEIGHT)
                 .build());
         this.addRenderableWidget(Button.builder(
@@ -197,8 +214,13 @@ public class UpdatepackScreen extends Screen {
 
         graphics.drawCenteredString(this.font, this.title, this.width / 2, TITLE_Y, TEXT_COLOR);
         graphics.drawCenteredString(this.font, this.summaryComponent(), this.width / 2, SUMMARY_Y, SUBTLE_TEXT_COLOR);
+        if (this.currentCategory == PackCategory.CONFIGS) {
+            // Configs are the only files that overwrite something the player may have edited.
+            graphics.drawCenteredString(this.font, CONFIG_WARNING, this.width / 2, LIST_TOP, WARNING_TEXT_COLOR);
+        }
         if (this.visiblePaths().isEmpty()) {
-            graphics.drawCenteredString(this.font, EMPTY_LIST, this.width / 2, LIST_TOP + 20, SUBTLE_TEXT_COLOR);
+            graphics.drawCenteredString(this.font, EMPTY_LIST, this.width / 2,
+                    this.listTop() + 20, SUBTLE_TEXT_COLOR);
         }
         this.renderSourceLine(graphics);
     }
@@ -305,7 +327,12 @@ public class UpdatepackScreen extends Screen {
         UpdateSession.queue().submitOne(downloading, this.stagingManager, this.planStore, UpdateSession::putItem);
     }
 
-    /** "Update all": every updatable row of the current tab goes to the queue. */
+    /**
+     * Starts every updatable row of the <em>current</em> tab.
+     *
+     * <p>Tab scoped on purpose: mixing mods and configs in one click would hide which of them will
+     * be overwritten. The button label says so.</p>
+     */
     private void startBatch() {
         List<ModUpdateItem> candidates = this.visiblePaths().stream()
                 .map(UpdateSession::item)
@@ -353,17 +380,60 @@ public class UpdatepackScreen extends Screen {
 
     /** @return paths of the rows that belong to the current tab, in session order. */
     private List<String> visiblePaths() {
-        List<String> visible = new ArrayList<>();
+        return this.grouped.getOrDefault(this.currentCategory, List.of());
+    }
+
+    /**
+     * Splits the session rows into one list per tab.
+     *
+     * <p>Rebuilt every frame instead of being stored per tab: the session stays the single source of
+     * truth for status, so a download that finishes while another tab is open shows up correctly
+     * when the player switches back.</p>
+     */
+    private void regroup() {
+        for (PackCategory category : PackCategory.values()) {
+            this.grouped.put(category, new ArrayList<>());
+        }
         for (String path : UpdateSession.paths()) {
-            if (PackCategory.of(path) == this.currentCategory) {
-                visible.add(path);
+            this.grouped.get(PackCategory.of(path)).add(path);
+        }
+        for (PackCategory category : PackCategory.values()) {
+            this.grouped.put(category, List.copyOf(this.grouped.get(category)));
+        }
+    }
+
+    /** @return how many rows of {@code category} can still be downloaded. */
+    private int updatableCount(PackCategory category) {
+        int count = 0;
+        for (String path : this.grouped.getOrDefault(category, List.of())) {
+            ModUpdateItem item = UpdateSession.item(path);
+            if (item != null && item.status() == UpdateStatus.UPDATABLE) {
+                count++;
             }
         }
-        return List.copyOf(visible);
+        return count;
+    }
+
+    /**
+     * Tab width that fits all four labels plus their counters.
+     *
+     * <p>Counters are appended to the label, so the buttons have to be wider than the bare words;
+     * on a narrow window they shrink instead of running off the screen.</p>
+     */
+    private int tabWidth() {
+        int available = Math.max(PackCategory.values().length * TAB_MIN_WIDTH,
+                this.width - 16 - (PackCategory.values().length - 1) * TAB_GAP);
+        return Math.min(TAB_MAX_WIDTH, available / PackCategory.values().length);
+    }
+
+    /** @return y of the first list row; the config tab reserves a line for its warning. */
+    private int listTop() {
+        return this.currentCategory == PackCategory.CONFIGS ? LIST_TOP + WARNING_HEIGHT : LIST_TOP;
     }
 
     /** Keeps the list, the tabs and the footer buttons in step with the session. */
     private void syncWidgetState() {
+        this.regroup();
         List<String> paths = this.visiblePaths();
         if (this.renderedPaths == null || !this.renderedPaths.equals(paths)) {
             this.renderedPaths = paths;
@@ -372,19 +442,29 @@ public class UpdatepackScreen extends Screen {
             }
         }
 
+        // The config tab reserves a line for its warning; move the list instead of rebuilding it.
+        int top = this.listTop();
+        if (top != this.appliedListTop && this.modList != null) {
+            this.appliedListTop = top;
+            this.modList.updateSizeAndPosition(this.width,
+                    Math.max(ENTRY_HEIGHT * 2, this.height - top - FOOTER_HEIGHT), top);
+        }
+
         // The selected tab is shown disabled, which is the clearest "active" cue available without
-        // a custom widget.
-        this.tabButtons.forEach((category, button) -> button.active = category != this.currentCategory);
+        // a custom widget. The counter is refreshed here, so it follows downloads as they finish.
+        this.tabButtons.forEach((category, button) -> {
+            button.setMessage(TAB_LABELS.get(category).copy()
+                    .append(" (" + this.updatableCount(category) + ")"));
+            button.active = category != this.currentCategory;
+        });
 
         if (this.primaryButton != null) {
             if (this.fetchFailed) {
                 this.primaryButton.setMessage(BUTTON_RECHECK);
                 this.primaryButton.active = true;
             } else {
-                boolean anyUpdatable = paths.stream()
-                        .map(UpdateSession::item)
-                        .anyMatch(item -> item != null && item.status() == UpdateStatus.UPDATABLE);
-                this.primaryButton.setMessage(BUTTON_UPDATE_ALL);
+                boolean anyUpdatable = this.updatableCount(this.currentCategory) > 0;
+                this.primaryButton.setMessage(BUTTON_UPDATE_CATEGORY);
                 this.primaryButton.active = anyUpdatable && !UpdateSession.queue().isBatchRunning();
             }
         }

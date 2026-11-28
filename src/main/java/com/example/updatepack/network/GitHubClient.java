@@ -39,8 +39,10 @@ import com.mojang.logging.LogUtils;
  * {@code modrinth.index.json} is read out of the zip with a streaming {@link ZipInputStream} (no
  * random access, so it works on every platform).</p>
  *
- * <p>Only entries this mod handles survive parsing: {@code path} under {@code mods/} and a client
- * environment that is not {@code unsupported}.</p>
+ * <p>Every entry whose client environment is not {@code unsupported} survives parsing, whatever
+ * its folder: the screen groups them into mods, resource packs, shaders and configs. Entries with a
+ * suspicious path, or without a SHA-512 and a download URL, are dropped because they cannot be
+ * installed safely.</p>
  */
 public final class GitHubClient {
     private static final Logger LOGGER = LogUtils.getLogger();
@@ -108,7 +110,7 @@ public final class GitHubClient {
                 return null;
             }
             parsed = true;
-            LOGGER.info("Read pack index {} with {} mod entr(ies)", index.versionId(), index.files().size());
+            LOGGER.info("Read pack index {} with {} client entr(ies)", index.versionId(), index.files().size());
             return index.withTempMrpack(tempFile);
         } finally {
             if (!parsed) {
@@ -206,11 +208,17 @@ public final class GitHubClient {
             return null;
         }
         return new PackIndex(parsed.formatVersion(), parsed.versionId(), parsed.dependencies(),
-                keepModEntries(parsed.files()), null);
+                keepClientEntries(parsed.files()), null);
     }
 
-    /** Drops everything stage A does not handle: non-{@code mods/} paths and client-unsupported files. */
-    private static List<PackFile> keepModEntries(List<PackFile> files) {
+    /**
+     * Keeps every entry that can be installed on a client, whatever folder it lives in.
+     *
+     * <p>Server-only entries ({@code env.client == "unsupported"}) are dropped, as are entries whose
+     * path could escape the game directory or that lack the hash/URL needed to verify and fetch
+     * them.</p>
+     */
+    private static List<PackFile> keepClientEntries(List<PackFile> files) {
         List<PackFile> kept = new ArrayList<>();
         for (PackFile file : files) {
             if (file == null || file.path() == null || file.path().isBlank()) {
@@ -219,9 +227,6 @@ public final class GitHubClient {
             String safePath = file.path().replace('\\', '/');
             if (safePath.startsWith("/") || safePath.contains("..")) {
                 LOGGER.warn("Ignoring pack entry with a suspicious path: {}", file.path());
-                continue;
-            }
-            if (PackCategory.of(safePath) != PackCategory.MODS) {
                 continue;
             }
             if (file.env() != null && !file.env().isClientSupported()) {
