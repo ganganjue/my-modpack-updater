@@ -40,5 +40,8 @@
   "gui.updatepack.marker.new": "新增",
   "gui.updatepack.marker.replace": "替换",
   "gui.updatepack.button.update_category": "更新此分类",
-  "gui.updatepack.tab.config_warning": "配置更新会覆盖你的本地设置，原文件会自动备份到 backup 目录"
+  "gui.updatepack.tab.config_warning": "配置更新会覆盖你的本地设置，原文件会自动备份到 backup 目录",
+  "gui.updatepack.warn.loader": "此更新需要 NeoForge %s，当前为 %s，请先更新加载器",
+  "gui.updatepack.error.override_missing": "整合包内缺少该覆盖文件，请让整合包作者重新打包",
+  "gui.updatepack.error.pack_unavailable": "临时 mrpack 不可用，请点击「刷新」重新检查更新"
 }

@@ -40,5 +40,8 @@
   "gui.updatepack.marker.new": "New",
   "gui.updatepack.marker.replace": "Replace",
   "gui.updatepack.button.update_category": "Update this tab",
-  "gui.updatepack.tab.config_warning": "Config updates overwrite your local settings; the originals are copied to the backup folder"
+  "gui.updatepack.tab.config_warning": "Config updates overwrite your local settings; the originals are copied to the backup folder",
+  "gui.updatepack.warn.loader": "This update needs NeoForge %s, you are on %s. Update the loader first.",
+  "gui.updatepack.error.override_missing": "The pack archive is missing this override file",
+  "gui.updatepack.error.pack_unavailable": "The temporary pack is unavailable, hit Refresh to check again"
 }

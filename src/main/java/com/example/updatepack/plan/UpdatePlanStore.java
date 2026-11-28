@@ -10,6 +10,8 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.annotation.Nullable;
+
 import org.slf4j.Logger;
 
 import com.google.gson.Gson;
@@ -52,14 +54,49 @@ public final class UpdatePlanStore {
     }
 
     /**
-     * Adds {@code entry} to the plan, replacing any earlier entry that targets the same staged
-     * file. Synchronized so parallel downloads cannot lose each other's entries.
+     * Adds {@code entry} to the plan, replacing any earlier entry that targets the same path.
+     * Synchronized so parallel downloads cannot lose each other's entries.
+     *
+     * <p>Nothing else in the plan is touched: parallel entries keep their order and an existing
+     * {@code tempMrpackPath} survives unless this call supplies a new one.</p>
      */
     public synchronized void appendEntry(PlanEntry entry) throws IOException {
-        List<PlanEntry> merged = new ArrayList<>(this.read().entries());
-        merged.removeIf(existing -> existing.newFile().equals(entry.newFile()));
+        this.appendEntry(entry, null);
+    }
+
+    /**
+     * Same as {@link #appendEntry(PlanEntry)}, additionally recording the pack archive the entry was
+     * extracted from.
+     *
+     * @param tempMrpack the downloaded {@code .mrpack}, or {@code null} to keep the record unchanged
+     */
+    public synchronized void appendEntry(PlanEntry entry, @Nullable Path tempMrpack) throws IOException {
+        UpdatePlan current = this.read();
+        List<PlanEntry> merged = new ArrayList<>(current.entries());
+        merged.removeIf(existing -> existing.path().equals(entry.path()));
         merged.add(entry);
-        this.write(new UpdatePlan(merged));
+        String temp = tempMrpack != null ? tempMrpack.toAbsolutePath().toString() : current.tempMrpackPath();
+        this.write(new UpdatePlan(temp, merged));
+    }
+
+    /**
+     * Records the pack archive so the early service can delete it after applying the plan.
+     *
+     * <p>Does nothing when the plan is empty: a plan with no entries would make the early service
+     * skip everything, and the file is better removed by the caller.</p>
+     */
+    public synchronized void setTempMrpack(@Nullable Path tempMrpack) throws IOException {
+        UpdatePlan current = this.read();
+        if (current.isEmpty() || tempMrpack == null) {
+            return;
+        }
+        this.write(new UpdatePlan(tempMrpack.toAbsolutePath().toString(), current.entries()));
+    }
+
+    /** @return the pack archive referenced by the stored plan, or {@code null}. */
+    @Nullable
+    public String tempMrpackPath() {
+        return this.read().tempMrpackPath();
     }
 
     private void write(UpdatePlan plan) throws IOException {

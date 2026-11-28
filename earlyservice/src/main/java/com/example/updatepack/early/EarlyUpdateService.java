@@ -91,16 +91,19 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
             return;
         }
 
-        List<Entry> entries = readPlan(planFile);
-        if (entries == null) {
+        UpdatePlan plan = readPlan(planFile);
+        if (plan == null) {
             // Corrupt or unreadable plan: leave it alone and let the game start normally.
             LOGGER.warn("{} ignoring unreadable update plan {}", TAG, planFile);
             return;
         }
-        if (entries.isEmpty()) {
+        if (plan.entries().isEmpty()) {
+            // A plan that only carried the archive path still has to release that archive.
+            deleteTempPack(plan.tempMrpackPath());
             deleteQuietly(planFile);
             return;
         }
+        List<Entry> entries = plan.entries();
 
         Path stagingDir = gameDir.resolve(STAGING_DIR);
         Path backupDir = gameDir.resolve(BACKUP_DIR);
@@ -115,6 +118,8 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
         deleteEmptyDirectories(stagingDir);
 
         if (allApplied) {
+            // The archive is only released once every entry that may need it has been applied.
+            deleteTempPack(plan.tempMrpackPath());
             deleteQuietly(planFile);
             LOGGER.info("{} applied {} update(s) from {}", TAG, entries.size(), PLAN_FILE);
         } else {
@@ -202,8 +207,10 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
         return !normalised.contains("../") && !normalised.endsWith("/..") && !normalised.equals("..");
     }
 
-    /** @return the entries, an empty list for a plan without entries, or {@code null} if unparsable. */
-    private static List<Entry> readPlan(Path planFile) {
+    /**
+     * @return the parsed plan, possibly without entries, or {@code null} when it is unparsable
+     */
+    private static UpdatePlan readPlan(Path planFile) {
         try {
             String json = Files.readString(planFile, StandardCharsets.UTF_8);
             JsonElement root = JsonParser.parseString(json);
@@ -211,9 +218,10 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                 return null;
             }
 
+            String tempMrpackPath = stringField(root.getAsJsonObject(), "tempMrpackPath");
             JsonElement entriesElement = root.getAsJsonObject().get("entries");
             if (entriesElement == null || !entriesElement.isJsonArray()) {
-                return List.of();
+                return new UpdatePlan(tempMrpackPath, List.of());
             }
 
             List<Entry> entries = new ArrayList<>();
@@ -229,12 +237,42 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                     continue;
                 }
                 entries.add(new Entry(oldFile, newFile, stringField(object, "path"),
-                        stringField(object, "kind"), booleanField(object, "backupBeforeReplace")));
+                        stringField(object, "kind"), stringField(object, "source"),
+                        booleanField(object, "backupBeforeReplace")));
             }
-            return entries;
+            return new UpdatePlan(tempMrpackPath, entries);
         } catch (IOException | RuntimeException e) {
             LOGGER.warn("{} could not read update plan {}", TAG, planFile, e);
             return null;
+        }
+    }
+
+    /**
+     * Deletes the pack archive recorded by the plan.
+     *
+     * <p>The value comes from a file a user could edit, so it is only honoured when it looks like
+     * one of our own temp files (<code>updatepack-*.mrpack</code>) directly inside the JVM temp
+     * directory. Anything else is ignored instead of deleting an arbitrary path.</p>
+     */
+    private static void deleteTempPack(String tempMrpackPath) {
+        if (tempMrpackPath == null || tempMrpackPath.isBlank()) {
+            return;
+        }
+        try {
+            Path candidate = Path.of(tempMrpackPath).toAbsolutePath().normalize();
+            Path parent = candidate.getParent();
+            Path tempRoot = Path.of(System.getProperty("java.io.tmpdir", ".")).toAbsolutePath().normalize();
+            String name = candidate.getFileName() == null ? "" : candidate.getFileName().toString();
+            boolean looksLikeOurs = name.startsWith("updatepack-") && name.endsWith(".mrpack");
+            if (!looksLikeOurs || parent == null || !parent.equals(tempRoot)) {
+                LOGGER.warn("{} refusing to delete unexpected temporary pack {}", TAG, candidate);
+                return;
+            }
+            if (Files.deleteIfExists(candidate)) {
+                LOGGER.info("{} removed temporary pack {}", TAG, candidate);
+            }
+        } catch (IOException | RuntimeException e) {
+            LOGGER.warn("{} could not delete temporary pack {}", TAG, tempMrpackPath, e);
         }
     }
 
@@ -303,12 +341,21 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
         }
     }
 
-    private record Entry(String oldFile, String newFile, String path, String kind,
+    private record Entry(String oldFile, String newFile, String path, String kind, String source,
                          boolean backupBeforeReplace) {
         @Override
         public String toString() {
             String relative = this.path != null ? this.path : MODS_DIR + "/" + this.oldFile;
-            return relative + " <- " + this.newFile + " (" + (this.kind == null ? "?" : this.kind) + ")";
+            return relative + " <- " + this.newFile + " (" + (this.kind == null ? "?" : this.kind)
+                    + "/" + (this.source == null ? "REMOTE" : this.source) + ")";
         }
     }
+
+    /**
+     * Content of {@code update-plan.json} as far as this service cares.
+     *
+     * @param tempMrpackPath archive to release after applying, or {@code null}
+     * @param entries        replacements to apply
+     */
+    private record UpdatePlan(String tempMrpackPath, List<Entry> entries) {}
 }

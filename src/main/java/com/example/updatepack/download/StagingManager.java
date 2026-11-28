@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +26,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import javax.annotation.Nullable;
 
@@ -58,6 +61,8 @@ public final class StagingManager {
     public static final String STAGING_DIR_NAME = "modpack-update-staging";
     public static final String BACKUP_DIR_NAME = "modpack-update-backup";
     private static final String TEMP_SUFFIX = ".tmp";
+    private static final String OVERRIDES_DIR = "overrides/";
+    private static final String CLIENT_OVERRIDES_DIR = "client-overrides/";
 
     private static final String USER_AGENT = "Updatepack/1.0.0 (NeoForge 1.21.1)";
 
@@ -145,6 +150,80 @@ public final class StagingManager {
                 deleteQuietly(temp);
             }
         }
+    }
+
+    /**
+     * Copies one {@code overrides/} file out of the pack archive into the staging folder.
+     *
+     * <p>Overrides carry no download URL: their bytes are already in the {@code .mrpack}, so the
+     * archive is read by name ({@link ZipFile}) instead of sequentially. {@code client-overrides/}
+     * is preferred over {@code overrides/}, matching how the index was built.</p>
+     *
+     * @param mrpack          the downloaded {@code .mrpack}
+     * @param path            pack relative path, e.g. {@code config/foo.toml}
+     * @param expectedSha512  SHA-512 computed when the index was parsed, or {@code null} to skip the
+     *                        check
+     * @return the staged file (inside {@link #getStagingDir()})
+     * @throws IOException when the archive or the entry is missing, or the content does not match
+     */
+    public Path extractOverride(Path mrpack, String path, @Nullable String expectedSha512) throws IOException {
+        String relativePath = requireSafeRelativePath(path);
+        if (mrpack == null || !Files.isRegularFile(mrpack)) {
+            throw new IOException("Temporary pack is unavailable, please check for updates again");
+        }
+
+        Path staging = this.getStagingDir();
+        Path target = staging.resolve(relativePath).normalize();
+        if (!target.startsWith(staging)) {
+            throw new IOException("Refusing path outside the staging directory: " + path);
+        }
+        Path parent = target.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Path temp = target.resolveSibling(target.getFileName() + TEMP_SUFFIX);
+
+        boolean staged = false;
+        try {
+            Files.deleteIfExists(temp);
+            try (ZipFile zip = new ZipFile(mrpack.toFile(), StandardCharsets.UTF_8)) {
+                ZipEntry entry = findOverrideEntry(zip, relativePath);
+                if (entry == null) {
+                    throw new IOException("Override entry is missing from the pack: " + relativePath);
+                }
+                try (InputStream in = zip.getInputStream(entry)) {
+                    Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+
+            if (expectedSha512 != null && !expectedSha512.isBlank()) {
+                String actualHash = Hashing.sha512(temp);
+                if (!actualHash.equalsIgnoreCase(expectedSha512.trim())) {
+                    throw new IOException("SHA-512 mismatch for " + relativePath
+                            + ": expected " + expectedSha512 + " but got " + actualHash);
+                }
+            }
+
+            moveIntoPlace(temp, target);
+            staged = true;
+            LOGGER.info("Extracted override {} ({} bytes)", relativePath, Files.size(target));
+            return target;
+        } finally {
+            if (!staged) {
+                deleteQuietly(temp);
+            }
+        }
+    }
+
+    /** @return the archive entry for {@code path}, preferring the client only override folder. */
+    @Nullable
+    private static ZipEntry findOverrideEntry(ZipFile zip, String path) {
+        ZipEntry entry = zip.getEntry(CLIENT_OVERRIDES_DIR + path);
+        if (entry != null && !entry.isDirectory()) {
+            return entry;
+        }
+        entry = zip.getEntry(OVERRIDES_DIR + path);
+        return entry == null || entry.isDirectory() ? null : entry;
     }
 
     /* ------------------------------------------------------------------ transfer */

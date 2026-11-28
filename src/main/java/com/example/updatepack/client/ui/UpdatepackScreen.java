@@ -2,6 +2,7 @@ package com.example.updatepack.client.ui;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -41,6 +42,10 @@ import net.minecraft.network.chat.Component;
  * {@link UpdateSession}, so closing this screen neither interrupts downloads nor loses their
  * progress. Nothing outside the staging directory is written here: the staged files plus
  * {@code update-plan.json} are applied by the early service on the next launch.</p>
+ *
+ * <p>Files coming from {@code overrides/} inside the pack are staged from the downloaded archive
+ * instead of the network, and a loader version mismatch is shown as a warning that never blocks
+ * updating.</p>
  */
 public class UpdatepackScreen extends Screen {
     private static final Component TITLE = Component.translatable("gui.updatepack.update_screen.title");
@@ -62,11 +67,14 @@ public class UpdatepackScreen extends Screen {
     private static final Component MARKER_NEW = Component.translatable("gui.updatepack.marker.new");
     private static final Component MARKER_REPLACE = Component.translatable("gui.updatepack.marker.replace");
     private static final Component CONFIG_WARNING = Component.translatable("gui.updatepack.tab.config_warning");
+    private static final String LOADER_WARNING_KEY = "gui.updatepack.warn.loader";
 
     private static final Map<PackCategory, Component> TAB_LABELS = createTabLabels();
 
-    private static final int TITLE_Y = 18;
-    private static final int SUMMARY_Y = 34;
+    private static final int TITLE_Y = 12;
+    private static final int SUMMARY_Y = 24;
+    /** Loader warning line, only drawn when the pack asks for a newer NeoForge. */
+    private static final int WARNING_Y = 35;
     private static final int TABS_Y = 46;
     private static final int TAB_HEIGHT = 18;
     /** Upper bound for a tab button; the real width shrinks on narrow windows. */
@@ -104,6 +112,9 @@ public class UpdatepackScreen extends Screen {
     /** Epoch millis of the fetch the currently displayed rows came from; null when unknown. */
     @Nullable
     private Long fetchedAt;
+    /** Set when the pack needs a newer NeoForge than the running one; never blocks updating. */
+    @Nullable
+    private Component loaderWarning;
     /** First download URL of the pack, used as the speed probe target. */
     @Nullable
     private String probeTargetUrl;
@@ -186,22 +197,53 @@ public class UpdatepackScreen extends Screen {
     }
 
     /**
-     * Deletes the temporary {@code .mrpack} downloaded for this session.
+     * Releases the temporary {@code .mrpack} unless the next launch still needs it.
      *
-     * <p>Stage A does not need it after parsing; stage C will keep it until the overrides are
-     * extracted.</p>
+     * <p>Overrides are unzipped during the session, but a download may still be running when the
+     * screen closes, and the archive is also what the early service records in the plan. So it is
+     * kept whenever an override is staged or a transfer is in flight, and its path is written into
+     * {@code update-plan.json} for the early service to delete after applying.</p>
      */
     @Override
     public void removed() {
         super.removed();
         UpdateCheck.Result result = UpdateCheck.latest();
         PackIndex index = result == null ? null : result.index();
-        if (index != null && index.tempMrpack() != null) {
-            try {
-                Files.deleteIfExists(index.tempMrpack());
-            } catch (IOException e) {
-                Updatepack.LOGGER.warn("Could not delete the temporary pack {}", index.tempMrpack(), e);
+        Path temp = index == null ? null : index.tempMrpack();
+        if (temp == null) {
+            return;
+        }
+        if (!this.tempPackStillNeeded()) {
+            deleteQuietly(temp);
+            return;
+        }
+        try {
+            if (!this.planStore.read().isEmpty()) {
+                this.planStore.setTempMrpack(temp);
             }
+        } catch (IOException e) {
+            Updatepack.LOGGER.warn("Could not record the temporary pack in the update plan", e);
+        }
+    }
+
+    /** @return {@code true} when a staged override or a running transfer still needs the archive. */
+    private boolean tempPackStillNeeded() {
+        for (ModUpdateItem item : UpdateSession.items()) {
+            if (item.status() == UpdateStatus.DOWNLOADING) {
+                return true;
+            }
+            if (item.isOverride() && item.status() == UpdateStatus.PENDING_RESTART) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void deleteQuietly(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            Updatepack.LOGGER.warn("Could not delete the temporary pack {}", path, e);
         }
     }
 
@@ -214,9 +256,12 @@ public class UpdatepackScreen extends Screen {
 
         graphics.drawCenteredString(this.font, this.title, this.width / 2, TITLE_Y, TEXT_COLOR);
         graphics.drawCenteredString(this.font, this.summaryComponent(), this.width / 2, SUMMARY_Y, SUBTLE_TEXT_COLOR);
+        if (this.loaderWarning != null) {
+            this.drawCenteredClipped(graphics, this.loaderWarning, WARNING_Y, WARNING_TEXT_COLOR);
+        }
         if (this.currentCategory == PackCategory.CONFIGS) {
             // Configs are the only files that overwrite something the player may have edited.
-            graphics.drawCenteredString(this.font, CONFIG_WARNING, this.width / 2, LIST_TOP, WARNING_TEXT_COLOR);
+            this.drawCenteredClipped(graphics, CONFIG_WARNING, LIST_TOP, WARNING_TEXT_COLOR);
         }
         if (this.visiblePaths().isEmpty()) {
             graphics.drawCenteredString(this.font, EMPTY_LIST, this.width / 2,
@@ -282,6 +327,11 @@ public class UpdatepackScreen extends Screen {
         }
         this.fetchedAt = result.checkedAt();
         this.fetchFailed = false;
+        this.loaderWarning = result.hasLoaderWarning()
+                ? Component.translatable(LOADER_WARNING_KEY, result.requiredLoader(), result.currentLoader())
+                : null;
+        // Overrides are read out of this archive, so the queue has to know where it is.
+        UpdateSession.queue().setTempMrpack(result.index().tempMrpack());
         UpdateSession.merge(result.items());
         this.probeTargetUrl = firstDownloadUrl(result.index());
         this.probeMirrors();
@@ -558,6 +608,12 @@ public class UpdatepackScreen extends Screen {
         return SOURCE_CACHED_LONG;
     }
 
+    /** Centres a line, clipping it to the window instead of letting it run off both edges. */
+    private void drawCenteredClipped(GuiGraphics graphics, Component text, int y, int color) {
+        String clipped = this.font.plainSubstrByWidth(text.getString(), Math.max(20, this.width - 16));
+        graphics.drawCenteredString(this.font, clipped, this.width / 2, y, color);
+    }
+
     private static String formatSpeed(double bytesPerSecond) {
         if (bytesPerSecond <= 0.0) {
             return "-";
@@ -682,13 +738,23 @@ public class UpdatepackScreen extends Screen {
                 graphics.drawString(font, text, barX + barWidth + 6, top + 17, SUBTLE_TEXT_COLOR, false);
             }
 
+            /**
+             * Resolves a message that is a translation key; technical details are shown verbatim so
+             * the exact cause survives into a bug report.
+             */
+            private static Component errorText(String message) {
+                return message.startsWith("gui.updatepack.")
+                        ? Component.translatable(message)
+                        : Component.literal(message);
+            }
+
             @Nullable
             private Component secondLine(ModUpdateItem item) {
                 if (item.status() == UpdateStatus.PENDING_RESTART) {
                     return PENDING_HINT;
                 }
                 if (item.status() == UpdateStatus.FAILED && item.errorMsg() != null && !item.errorMsg().isEmpty()) {
-                    return Component.literal(item.errorMsg());
+                    return errorText(item.errorMsg());
                 }
                 return null;
             }

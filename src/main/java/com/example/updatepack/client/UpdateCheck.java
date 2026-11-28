@@ -17,8 +17,11 @@ import com.example.updatepack.network.GitHubClient;
 import com.example.updatepack.network.PackCategory;
 import com.example.updatepack.network.PackFile;
 import com.example.updatepack.network.PackIndex;
+import com.example.updatepack.plan.UpdatePlanStore;
 import com.example.updatepack.util.Hashing;
+import com.example.updatepack.util.LoaderVersion;
 import com.example.updatepack.util.PackIndexCache;
+import com.example.updatepack.util.VersionUtil;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.toasts.SystemToast;
@@ -47,14 +50,24 @@ public final class UpdateCheck {
     private static CompletableFuture<Result> current = CompletableFuture.completedFuture(null);
 
     /**
-     * @param index     the parsed pack index, or {@code null} when the check failed
-     * @param items     rows built from the index against the installed jars
-     * @param checkedAt epoch millis of the check
-     * @param failed    whether the check itself failed (offline, no asset, bad index)
+     * @param index                 the parsed pack index, or {@code null} when the check failed
+     * @param items                 rows built from the index against the installed files
+     * @param checkedAt             epoch millis of the check
+     * @param failed                whether the check itself failed (offline, no asset, bad index)
+     * @param requiredLoader        NeoForge version the pack asks for, only set when it is newer than
+     *                              the running one; {@code null} when there is nothing to warn about
+     * @param currentLoader         the running NeoForge version, paired with {@code requiredLoader}
      */
-    public record Result(@Nullable PackIndex index, List<ModUpdateItem> items, long checkedAt, boolean failed) {
+    public record Result(@Nullable PackIndex index, List<ModUpdateItem> items, long checkedAt,
+                         boolean failed, @Nullable String requiredLoader,
+                         @Nullable String currentLoader) {
         public Result {
             items = items == null ? List.of() : List.copyOf(items);
+        }
+
+        /** @return {@code true} when the pack needs a newer loader than the one running. */
+        public boolean hasLoaderWarning() {
+            return this.requiredLoader != null && this.currentLoader != null;
         }
     }
 
@@ -100,13 +113,72 @@ public final class UpdateCheck {
                 }, Minecraft.getInstance());
     }
 
-    /** Runs on a worker thread: refreshes the disk cache and hashes the installed jars. */
+    /** Runs on a worker thread: refreshes the disk cache and hashes the installed files. */
     private static Result prepare(@Nullable PackIndex index) {
+        recyclePreviousTemp(index);
         if (index == null) {
-            return new Result(null, List.of(), System.currentTimeMillis(), true);
+            return new Result(null, List.of(), System.currentTimeMillis(), true, null, null);
         }
-        CACHE.save(OWNER, REPO, index);
-        return new Result(index, buildItems(index), System.currentTimeMillis(), false);
+        // The temp path belongs to this launch only and must never reach the disk cache.
+        CACHE.save(OWNER, REPO, index.withoutTemp());
+        List<ModUpdateItem> items = buildItems(index);
+        String[] warning = loaderWarning(index);
+        long checkedAt = System.currentTimeMillis();
+        if (warning != null) {
+            Updatepack.LOGGER.warn("Pack requires NeoForge {} but this client runs {}",
+                    warning[0], warning[1]);
+        }
+        return new Result(index, items, checkedAt, false,
+                warning == null ? null : warning[0], warning == null ? null : warning[1]);
+    }
+
+    /**
+     * Compares {@code dependencies.neoforge} with the running loader.
+     *
+     * @return {@code {required, current}} when the pack needs a newer loader, otherwise {@code null}
+     */
+    @Nullable
+    private static String[] loaderWarning(PackIndex index) {
+        String required = index.dependencies().get("neoforge");
+        if (required == null || required.isBlank()) {
+            return null;
+        }
+        String current = LoaderVersion.neoForge();
+        if (current == null) {
+            // Without a version from the loader a warning would be guesswork; stay silent.
+            return null;
+        }
+        return VersionUtil.compare(current, required) < 0 ? new String[]{required.trim(), current} : null;
+    }
+
+    /**
+     * Deletes the pack archive of the previous check, unless a pending plan still needs it.
+     *
+     * <p>A refresh downloads a new {@code .mrpack}; without this every check in a long session would
+     * leave one behind in the system temp directory.</p>
+     */
+    private static void recyclePreviousTemp(@Nullable PackIndex next) {
+        Result previous = latest;
+        PackIndex old = previous == null ? null : previous.index();
+        Path oldTemp = old == null ? null : old.tempMrpack();
+        if (oldTemp == null) {
+            return;
+        }
+        Path nextTemp = next == null ? null : next.tempMrpack();
+        if (oldTemp.equals(nextTemp)) {
+            return;
+        }
+        try {
+            String referenced = new UpdatePlanStore().tempMrpackPath();
+            if (referenced != null && oldTemp.toAbsolutePath().toString().equals(referenced)) {
+                // The early service will delete it after applying the staged overrides.
+                return;
+            }
+            Files.deleteIfExists(oldTemp);
+            Updatepack.LOGGER.debug("Deleted the previous temporary pack {}", oldTemp);
+        } catch (IOException | RuntimeException e) {
+            Updatepack.LOGGER.warn("Could not delete the previous temporary pack {}", oldTemp, e);
+        }
     }
 
     /**
@@ -135,6 +207,7 @@ public final class UpdateCheck {
                     file.path(),
                     fileName,
                     PackCategory.of(file.path()),
+                    file.source(),
                     file.sha512(),
                     file.downloads(),
                     file.fileSize(),

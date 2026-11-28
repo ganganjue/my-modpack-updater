@@ -2,6 +2,7 @@ package com.example.updatepack.download;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -49,6 +50,10 @@ public final class DownloadQueue {
     private final ExecutorService pool;
     /** Where release assets are fetched from; switched by the mirror probe on the update screen. */
     private volatile GitHubMirror mirror = GitHubMirror.DIRECT;
+    /** The downloaded {@code .mrpack}; needed for entries whose bytes live in the archive. */
+    @Nullable
+    private volatile Path tempMrpack;
+
     /** Receives throttled progress updates on the callback executor; set by the screen. */
     @Nullable
     private volatile BiConsumer<String, DownloadProgress> progressSink;
@@ -115,6 +120,17 @@ public final class DownloadQueue {
         this.progressSink = sink;
     }
 
+    /**
+     * Points the queue at the pack archive that {@link com.example.updatepack.network.PackSource#OVERRIDE}
+     * entries are extracted from.
+     *
+     * <p>Set from the screen whenever a check completes; {@code null} while no archive is available
+     * (for example when the rows come from the disk cache).</p>
+     */
+    public void setTempMrpack(@Nullable Path tempMrpack) {
+        this.tempMrpack = tempMrpack;
+    }
+
     /** Chooses the source used for the next transfers. */
     public void setMirror(GitHubMirror mirror) {
         this.mirror = mirror == null ? GitHubMirror.DIRECT : mirror;
@@ -153,11 +169,6 @@ public final class DownloadQueue {
 
     /** Blocking part; runs on a pool thread and converts failures into a FAILED item. */
     private ModUpdateItem stage(ModUpdateItem item, StagingManager staging, UpdatePlanStore plan) {
-        String downloadUrl = item.downloads().isEmpty() ? null : item.downloads().get(0);
-        if (downloadUrl == null || downloadUrl.isBlank()) {
-            return item.withStatus(UpdateStatus.FAILED, "Pack entry has no download url");
-        }
-
         Consumer<DownloadProgress> progress = update -> {
             BiConsumer<String, DownloadProgress> sink = this.progressSink;
             if (sink == null) {
@@ -166,20 +177,55 @@ public final class DownloadQueue {
             this.callbackExecutor.execute(() -> sink.accept(item.path(), update));
         };
 
+        String downloadUrl = null;
+        if (!item.isOverride()) {
+            downloadUrl = item.downloads().isEmpty() ? null : item.downloads().get(0);
+            if (downloadUrl == null || downloadUrl.isBlank()) {
+                return item.withStatus(UpdateStatus.FAILED, "Pack entry has no download url");
+            }
+        }
+
+        Path mrpack = this.tempMrpack;
         try {
-            staging.downloadToStaging(item.path(), downloadUrl, item.sha512(), this.mirror, progress);
-            plan.appendEntry(new PlanEntry(
+            if (item.isOverride()) {
+                // Overrides have no URL: their bytes are already in the archive.
+                staging.extractOverride(mrpack, item.path(), item.sha512());
+            } else {
+                staging.downloadToStaging(item.path(), downloadUrl, item.sha512(), this.mirror, progress);
+            }
+
+            PlanEntry entry = new PlanEntry(
                     item.path(),
                     item.fileName(),
                     item.fileName(),
                     item.category().planKind(),
-                    item.category() == PackCategory.CONFIGS));
-            LOGGER.info("Staged {}", item.path());
+                    item.source(),
+                    item.category() == PackCategory.CONFIGS);
+            // Remember the archive only when it was actually used: the early service deletes it.
+            plan.appendEntry(entry, item.isOverride() ? mrpack : null);
+            LOGGER.info("Staged {} ({})", item.path(), item.source());
             return item.withStatus(UpdateStatus.PENDING_RESTART, null);
         } catch (IOException | RuntimeException e) {
             LOGGER.warn("Failed to stage {}", item.path(), e);
-            return item.withStatus(UpdateStatus.FAILED, messageOf(e));
+            return item.withStatus(UpdateStatus.FAILED, messageKeyOf(item, e));
         }
+    }
+
+    /**
+     * Maps a failure to the text the row shows.
+     *
+     * <p>Two cases are player actionable and therefore translated; everything else keeps the raw
+     * technical message, which is more useful in a bug report.</p>
+     */
+    private static String messageKeyOf(ModUpdateItem item, Throwable throwable) {
+        String message = messageOf(throwable);
+        if (message.contains("Override entry is missing")) {
+            return "gui.updatepack.error.override_missing";
+        }
+        if (item.isOverride() && message.contains("Temporary pack is unavailable")) {
+            return "gui.updatepack.error.pack_unavailable";
+        }
+        return message;
     }
 
     @Nullable

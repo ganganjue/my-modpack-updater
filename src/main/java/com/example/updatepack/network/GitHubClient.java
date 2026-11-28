@@ -12,12 +12,18 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 import javax.annotation.Nullable;
@@ -29,6 +35,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.example.updatepack.util.Hashing;
 import com.mojang.logging.LogUtils;
 
 /**
@@ -42,7 +49,8 @@ import com.mojang.logging.LogUtils;
  * <p>Every entry whose client environment is not {@code unsupported} survives parsing, whatever
  * its folder: the screen groups them into mods, resource packs, shaders and configs. Entries with a
  * suspicious path, or without a SHA-512 and a download URL, are dropped because they cannot be
- * installed safely.</p>
+ * installed safely. Files stored in {@code overrides/} and {@code client-overrides/} are added
+ * afterwards as {@link PackSource#OVERRIDE} entries, so they show up in the same tabs.</p>
  */
 public final class GitHubClient {
     private static final Logger LOGGER = LogUtils.getLogger();
@@ -52,6 +60,10 @@ public final class GitHubClient {
     private static final String MRPACK_SUFFIX = ".mrpack";
     /** Entry read from the zip root. */
     private static final String INDEX_NAME = "modrinth.index.json";
+    /** Files shared by client and server. */
+    private static final String OVERRIDES_DIR = "overrides/";
+    /** Client only files; they win over {@link #OVERRIDES_DIR} on the same path. */
+    private static final String CLIENT_OVERRIDES_DIR = "client-overrides/";
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofMinutes(2);
@@ -207,8 +219,106 @@ public final class GitHubClient {
         if (parsed == null) {
             return null;
         }
+        List<PackFile> entries = keepClientEntries(parsed.files());
+        List<PackFile> overrides = readOverrides(mrpack, pathsOf(entries));
+        if (!overrides.isEmpty()) {
+            List<PackFile> merged = new ArrayList<>(entries.size() + overrides.size());
+            merged.addAll(entries);
+            merged.addAll(overrides);
+            entries = merged;
+        }
         return new PackIndex(parsed.formatVersion(), parsed.versionId(), parsed.dependencies(),
-                keepClientEntries(parsed.files()), null);
+                entries, null);
+    }
+
+    /**
+     * Collects {@code overrides/} and {@code client-overrides/} from the archive.
+     *
+     * <p>{@code files[]} entries always win: a path already declared there is skipped. Between the
+     * two override folders {@code client-overrides/} wins, so it is collected last and replaces any
+     * entry of the same path. Each file is hashed while it is read, which gives overrides the same
+     * SHA-512 comparison as remote entries and lets the extraction verify itself.</p>
+     *
+     * @return the override entries, one per path, or an empty list when the archive has none
+     */
+    private static List<PackFile> readOverrides(Path mrpack, Set<String> indexPaths) {
+        Map<String, PackFile> byPath = new LinkedHashMap<>();
+        try (ZipFile zip = new ZipFile(mrpack.toFile(), StandardCharsets.UTF_8)) {
+            collectOverrides(zip, OVERRIDES_DIR, indexPaths, byPath);
+            collectOverrides(zip, CLIENT_OVERRIDES_DIR, indexPaths, byPath);
+        } catch (IOException e) {
+            // A broken archive must not hide the files[] part: those can still be installed.
+            LOGGER.warn("Could not read overrides from {}", mrpack.getFileName(), e);
+            return List.of();
+        }
+        return List.copyOf(byPath.values());
+    }
+
+    private static void collectOverrides(ZipFile zip, String prefix, Set<String> indexPaths,
+                                         Map<String, PackFile> byPath) {
+        Enumeration<? extends ZipEntry> entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            if (entry.isDirectory()) {
+                continue;
+            }
+            String name = entry.getName();
+            if (!name.startsWith(prefix)) {
+                continue;
+            }
+            String relative = name.substring(prefix.length());
+            if (relative.isBlank() || relative.endsWith("/")) {
+                continue;
+            }
+            if (indexPaths.contains(relative)) {
+                // files[] wins; the index entry has a download URL and an authoritative hash.
+                continue;
+            }
+            if (!isSafeRelativePath(relative)) {
+                LOGGER.warn("Ignoring override with a suspicious path: {}", name);
+                continue;
+            }
+            String hash = hashOf(zip, entry);
+            if (hash == null) {
+                continue;
+            }
+            byPath.put(relative, new PackFile(relative, Map.of(PackFile.SHA512, hash),
+                    new PackEnv("required", PackEnv.UNSUPPORTED), List.of(), entry.getSize(),
+                    PackSource.OVERRIDE));
+        }
+    }
+
+    /** @return the SHA-512 of one zip entry, or {@code null} when it cannot be read. */
+    @Nullable
+    private static String hashOf(ZipFile zip, ZipEntry entry) {
+        try (InputStream in = zip.getInputStream(entry)) {
+            return Hashing.sha512(in);
+        } catch (IOException e) {
+            LOGGER.warn("Could not hash override {} in {}", entry.getName(), zip.getName(), e);
+            return null;
+        }
+    }
+
+    private static Set<String> pathsOf(List<PackFile> files) {
+        Set<String> paths = new LinkedHashSet<>(files.size());
+        for (PackFile file : files) {
+            paths.add(file.path());
+        }
+        return paths;
+    }
+
+    /** @return {@code true} for a relative path that cannot leave the game directory. */
+    private static boolean isSafeRelativePath(String path) {
+        String slashed = path.replace('\\', '/');
+        if (slashed.startsWith("/") || slashed.indexOf(':') >= 0) {
+            return false;
+        }
+        for (String segment : slashed.split("/")) {
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
