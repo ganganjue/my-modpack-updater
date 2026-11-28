@@ -59,7 +59,6 @@ public class UpdatepackScreen extends Screen {
     private static final Component SUMMARY_UP_TO_DATE = Component.translatable("gui.updatepack.summary.up_to_date");
     private static final Component BUTTON_UPDATE_CATEGORY = Component.translatable("gui.updatepack.button.update_category");
     private static final Component BUTTON_RECHECK = Component.translatable("gui.updatepack.button.recheck");
-    private static final Component BUTTON_PROBE = Component.translatable("gui.updatepack.button.probe");
     private static final Component BUTTON_REFRESH = Component.translatable("gui.updatepack.button.refresh");
     private static final Component MIRROR_PROBING = Component.translatable("gui.updatepack.mirror.probing");
     private static final Component SOURCE_LIVE = Component.translatable("gui.updatepack.source.live");
@@ -181,9 +180,6 @@ public class UpdatepackScreen extends Screen {
                         Component.translatable("gui.updatepack.button.close"),
                         button -> this.onClose())
                 .bounds(this.width / 2 + 4, footerY, 120, BUTTON_HEIGHT)
-                .build());
-        this.addRenderableWidget(Button.builder(BUTTON_PROBE, button -> this.probeMirrors())
-                .bounds(8, footerY, 56, BUTTON_HEIGHT)
                 .build());
         this.refreshButton = this.addRenderableWidget(Button.builder(BUTTON_REFRESH, button -> this.refreshPack())
                 .bounds(this.width - 64, footerY, 56, BUTTON_HEIGHT)
@@ -399,10 +395,11 @@ public class UpdatepackScreen extends Screen {
     }
 
     /**
-     * Measures GitHub mirrors and keeps the fastest for downloads.
+     * Measures GitHub mirrors once per check and keeps the fastest for downloads.
      *
      * <p>Mirrors only rewrite {@code https://github.com/...} URLs, so probing is skipped when the
-     * pack points somewhere else (e.g. the Modrinth CDN).</p>
+     * pack points somewhere else (e.g. the Modrinth CDN). There is no button for this: the result
+     * only affects downloads, and the chosen source is shown in the footer.</p>
      */
     private void probeMirrors() {
         String target = this.probeTargetUrl;

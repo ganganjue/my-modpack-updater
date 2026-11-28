@@ -14,7 +14,6 @@
   "gui.updatepack.summary.downloading": "正在下载更新...",
   "gui.updatepack.summary.all_pending": "全部更新已下载，需要重启游戏才能生效",
   "gui.updatepack.summary.partial_failed": "部分更新下载失败，可重试失败项；已下载的更新需要重启游戏才能生效",
-  "gui.updatepack.button.probe": "测速",
   "gui.updatepack.mirror.probing": "测速中...",
   "gui.updatepack.progress": "下载中 %s%% · %s",
   "gui.updatepack.summary.up_to_date": "已是最新",

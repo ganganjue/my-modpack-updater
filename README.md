@@ -41,14 +41,74 @@
 - **多连接下载**：单个文件 ≥ 512 KB 时拆成最多 4 个 HTTP Range 分块并行拉取，最多 3 个文件同时下载；服务器不支持 Range 会自动回退单连接
 - **进度与速度**：每行显示进度条 + `下载中 42% · 1.2 MB/s`；**关掉界面不会中断下载**，直到游戏退出
 - **完整性校验**：每个文件下载后比对 SHA-512，不一致直接判失败，不会安装
-- **镜像测速**：仅当索引里的下载地址指向 `github.com` 时才启用（自动测直连与 3 个镜像的延迟）；指向 Modrinth CDN 时直连，不显示下载源
+- **镜像自动测速**：每次检查完成后在后台探测直连与 3 个 GitHub 镜像的延迟，自动选用最快的；只对指向 `github.com` 的下载地址生效，指向 Modrinth CDN 时直连。界面没有单独按钮，底部信息行会显示当前下载源
 
 ## 玩家怎么用
 
 1. 把两个 jar 放进 `.minecraft/mods/`
 2. 启动游戏，主菜单出现「整合包更新」按钮，按钮下方提示是否有更新
-3. 有更新时点进去 → 单行「更新」或「全部更新」
+3. 有更新时点进去 → 单行「更新」，或按分类点「更新此分类」
 4. 下载完成后退出游戏再启动，更新即生效（界面里会显示“需要重启游戏才能生效”）
+
+## 配置 mrpack 下载地址
+
+下载地址是**编译期常量**，没有独立配置文件，全项目只有一处：
+
+`src/main/java/com/example/updatepack/client/UpdateCheck.java`
+
+```java
+public final class UpdateCheck {
+    // Configure the modpack repository here before distributing the mod.
+    public static final String OWNER = "ganganjue";
+    public static final String REPO = "Updatepack";
+```
+
+- `OWNER`：GitHub 用户名或组织名
+- `REPO`：存放 Release 的仓库名
+- 运行时会请求 `https://api.github.com/repos/{OWNER}/{REPO}/releases/latest`，再从该 Release 的 assets 中取**第一个文件名以 `.mrpack` 结尾**的附件
+
+因为常量被编译进 `updatepack-*.jar`，所以这是“改代码 → 重新构建 → 换 jar”的流程，**不是**改游戏目录里的文件。玩家手里的旧 jar 不会自己改地址。
+
+### 三步配好
+
+1. 打开 `UpdateCheck.java`，把 `OWNER` / `REPO` 改成你的仓库，保存。
+2. 重新构建，得到 `updatepack-<ver>.jar` 与 `updatepack-earlyservice-<ver>.jar`（CI 产物名 `updatepack-jar` / `updatepack-earlyservice-jar`），替换玩家 `mods/` 里的旧 jar。
+3. 在该仓库建一个 Release，把 `.mrpack` 作为 asset 上传。
+
+### 上传 Release（任选一种）
+
+网页：仓库 → **Releases** → **Draft a new release** → 填 tag（如 `v1.0.0`）→ 把 `pack.mrpack` 拖进 assets → **Publish release**。
+
+命令行：
+
+```bash
+gh release create v1.0.0 ./pack.mrpack \
+  --repo <OWNER>/<REPO> \
+  --title "v1.0.0" \
+  --notes "整合包更新"
+```
+
+> `releases/latest` 只认**已发布**的 latest release：草稿不算，标记为 Pre-release 的默认也不算。上传后一定要点 Publish。
+
+### 怎么确认配对了
+
+1. 进游戏，主菜单「整合包更新」按钮下方出现「发现 N 个更新」或「所有内容已是最新」→ 地址已通。
+2. 日志（`.minecraft/logs/latest.log`）里搜 `Using pack asset`，应能看到：
+   ```
+   [..] [updatepack-pack-fetch/INFO] [updatepack/]: Using pack asset pack.mrpack
+   [..] [updatepack-pack-fetch/INFO] [updatepack/]: Read pack index <versionId> with N client entr(ies)
+   ```
+   （方括号里是时间、线程与 logger 名，版本不同会略有差别，认后面的英文即可。）
+3. 失败时按日志对照：
+
+| 日志 / 现象 | 原因 |
+|---|---|
+| `GitHub release request for OWNER/REPO returned HTTP 404` | 仓库名写错，或仓库是**私有**的（未登录的 API 读不到） |
+| `Latest release of OWNER/REPO has no .mrpack asset` | Release 里没有以 `.mrpack` 结尾的附件，或该 Release 还是草稿 / pre-release |
+| `Could not fetch the pack index from OWNER/REPO` / `is not a valid modpack: modrinth.index.json missing` | 上传的不是 mrpack（比如把 `.zip` 改了后缀），或下载被网络中断 |
+| 界面一直“检查更新失败”，但仓库看着没问题 | 客户端装的还是旧 jar（没换 `updatepack-*.jar`），或 GitHub API 被网络拦截 |
+
+> 目前不支持运行时切换地址（没有配置文件）。如果确实需要“玩家自己填地址”，那要另做功能，不是改文档能解决的。
 
 ## 发布一次更新（作者）
 
@@ -59,7 +119,7 @@
    - 路径决定分类：`mods/`、`resourcepacks/`、`shaderpacks/` 以外的都进「配置」Tab，并按配置策略备份
    - 不想手写 `files[]` 的静态文件（配置、小资源包）可以直接放进 `overrides/`；只给客户端的放 `client-overrides/`。同一路径在两处都有时以 `client-overrides/` 为准，若 `files[]` 里已声明则忽略这两处
 2. **上传到 GitHub Release**：把 `.mrpack` 作为 asset 上传。模组会取 release 里**第一个以 `.mrpack` 结尾**的 asset。文件名建议固定（如 `pack.mrpack`），方便排查。
-3. **配置仓库**：`src/main/java/com/example/updatepack/client/UpdateCheck.java` 顶部的 `OWNER` / `REPO`（当前默认 `ganganjue` / `Updatepack`）。
+3. **配置仓库地址**：改 `UpdateCheck.java` 的 `OWNER` / `REPO` 并重新构建，见上一节「配置 mrpack 下载地址」。
 
 > 不再需要 `manifest.json`：旧的自定义清单方案已在本阶段移除。
 
@@ -80,6 +140,7 @@
   "oldFile": "foo.toml",
   "newFile": "foo.toml",
   "kind": "CONFIG",
+  "source": "OVERRIDE",
   "backupBeforeReplace": true
 }
 ```
