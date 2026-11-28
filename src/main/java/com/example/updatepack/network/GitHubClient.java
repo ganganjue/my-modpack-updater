@@ -1,15 +1,24 @@
 package com.example.updatepack.network;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import javax.annotation.Nullable;
 
@@ -23,154 +32,224 @@ import com.google.gson.JsonParser;
 import com.mojang.logging.LogUtils;
 
 /**
- * Read-only GitHub Release access.
+ * Talks to GitHub to obtain the modpack's {@code .mrpack} and reads its index.
  *
- * <p>Two requests are needed: the latest release metadata (to locate the {@code manifest.json}
- * asset) and then the asset itself. Everything is asynchronous, and every failure is turned
- * into a {@code null} result so callers never have to handle exceptional futures.</p>
+ * <p>The pack comes from a GitHub Release asset, never from a mod loader API: the latest release is
+ * queried, the first {@code *.mrpack} asset is downloaded to a temporary file, and
+ * {@code modrinth.index.json} is read out of the zip with a streaming {@link ZipInputStream} (no
+ * random access, so it works on every platform).</p>
  *
- * <p>No file system access happens here.</p>
+ * <p>Only entries this mod handles survive parsing: {@code path} under {@code mods/} and a client
+ * environment that is not {@code unsupported}.</p>
  */
 public final class GitHubClient {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     private static final String LATEST_RELEASE_URL = "https://api.github.com/repos/%s/%s/releases/latest";
-    private static final String MANIFEST_ASSET_NAME = "manifest.json";
     private static final String USER_AGENT = "Updatepack/1.0.0 (NeoForge 1.21.1)";
+    private static final String MRPACK_SUFFIX = ".mrpack";
+    /** Entry read from the zip root. */
+    private static final String INDEX_NAME = "modrinth.index.json";
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
-    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration REQUEST_TIMEOUT = Duration.ofMinutes(2);
 
     private static final Gson GSON = new Gson();
 
-    /** Single shared client: creating one per request would leak connection pools. */
     private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
             .connectTimeout(CONNECT_TIMEOUT)
-            // Release assets redirect to objects.githubusercontent.com; without this the client
-            // would hand us a bodyless 302.
+            // Release assets redirect to objects.githubusercontent.com.
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
+
+    private static final ExecutorService WORKER = Executors.newFixedThreadPool(2, runnable -> {
+        Thread thread = new Thread(runnable, "updatepack-pack-fetch");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private GitHubClient() {}
 
     /**
-     * Resolves {@code manifest.json} from the latest release of {@code owner/repo}.
+     * Fetches and parses the index of the newest release's {@code .mrpack}.
      *
-     * @return a future that completes with the parsed manifest, or with {@code null} when the
-     *         release, the asset or the network is unavailable. Never completes exceptionally.
+     * @return the parsed index, or {@code null} when the release, the asset or the index is missing
+     *         or unreadable; callers show the regular "check failed" state in that case
      */
-    public static CompletableFuture<Manifest> fetchLatestManifest(String owner, String repo) {
-        String releaseUrl = String.format(LATEST_RELEASE_URL, owner, repo);
-        return getAsync(releaseUrl)
-                .thenCompose(GitHubClient::findManifestAssetUrl)
-                .thenCompose(url -> url == null ? CompletableFuture.completedFuture(null) : getAsync(url))
-                .thenApply(GitHubClient::parseManifest)
-                .exceptionally(throwable -> {
-                    LOGGER.warn("Failed to fetch modpack manifest from {}/{}", owner, repo, throwable);
-                    return null;
-                });
-    }
-
-    private static CompletableFuture<String> getAsync(String url) {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                .timeout(REQUEST_TIMEOUT)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .GET()
-                .build();
-
-        return HTTP_CLIENT.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-                .thenApply(response -> {
-                    int status = response.statusCode();
-                    if (status < 200 || status >= 300) {
-                        throw new CompletionException(new IOException("HTTP " + status + " for " + url));
-                    }
-                    return response.body();
-                });
-    }
-
-    /**
-     * Reads the release JSON and returns the download URL of the {@code manifest.json} asset.
-     * Completes with {@code null} when the asset is missing or has no download URL.
-     */
-    private static CompletableFuture<String> findManifestAssetUrl(String releaseJson) {
-        try {
-            JsonElement rootElement = JsonParser.parseString(releaseJson);
-            if (!rootElement.isJsonObject()) {
-                LOGGER.warn("Unexpected GitHub release payload (not an object)");
-                return CompletableFuture.completedFuture(null);
+    public static CompletableFuture<PackIndex> fetchLatestPackIndex(String owner, String repo) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return fetchBlocking(owner, repo);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                LOGGER.warn("Interrupted while fetching the pack index from {}/{}", owner, repo);
+                return null;
+            } catch (Exception e) {
+                LOGGER.warn("Could not fetch the pack index from {}/{}", owner, repo, e);
+                return null;
             }
-
-            JsonElement assetsElement = rootElement.getAsJsonObject().get("assets");
-            if (assetsElement == null || !assetsElement.isJsonArray()) {
-                LOGGER.warn("GitHub release has no assets array");
-                return CompletableFuture.completedFuture(null);
-            }
-
-            JsonArray assets = assetsElement.getAsJsonArray();
-            for (JsonElement assetElement : assets) {
-                if (!assetElement.isJsonObject()) {
-                    continue;
-                }
-                JsonObject asset = assetElement.getAsJsonObject();
-                JsonElement name = asset.get("name");
-                if (name == null || name.isJsonNull() || !MANIFEST_ASSET_NAME.equals(name.getAsString())) {
-                    continue;
-                }
-
-                JsonElement downloadUrl = asset.get("browser_download_url");
-                if (downloadUrl == null || downloadUrl.isJsonNull()) {
-                    LOGGER.warn("Asset {} has no browser_download_url", MANIFEST_ASSET_NAME);
-                    return CompletableFuture.completedFuture(null);
-                }
-                String url = downloadUrl.getAsString();
-                if (url == null || url.isBlank()) {
-                    LOGGER.warn("Asset {} has an empty browser_download_url", MANIFEST_ASSET_NAME);
-                    return CompletableFuture.completedFuture(null);
-                }
-                return CompletableFuture.completedFuture(url);
-            }
-
-            LOGGER.warn("Latest release does not contain a {} asset", MANIFEST_ASSET_NAME);
-            return CompletableFuture.completedFuture(null);
-        } catch (RuntimeException e) {
-            LOGGER.warn("Malformed GitHub release payload", e);
-            return CompletableFuture.completedFuture(null);
-        }
+        }, WORKER);
     }
 
     @Nullable
-    private static Manifest parseManifest(@Nullable String body) {
-        if (body == null || body.isBlank()) {
+    private static PackIndex fetchBlocking(String owner, String repo) throws IOException, InterruptedException {
+        String assetUrl = findLatestMrpackUrl(owner, repo);
+        if (assetUrl == null) {
+            LOGGER.warn("Latest release of {}/{} has no {} asset", owner, repo, MRPACK_SUFFIX);
             return null;
         }
+
+        Path tempFile = Files.createTempFile("updatepack-", MRPACK_SUFFIX);
+        boolean parsed = false;
         try {
-            Manifest manifest = GSON.fromJson(body, Manifest.class);
-            if (manifest == null) {
-                LOGGER.warn("manifest.json is empty");
+            download(assetUrl, tempFile);
+            PackIndex index = readIndex(tempFile);
+            if (index == null) {
                 return null;
             }
-
-            List<ManifestMod> usable = manifest.mods().stream().filter(GitHubClient::isUsable).toList();
-            if (usable.size() != manifest.mods().size()) {
-                LOGGER.warn("Ignored {} incomplete entries in manifest.json", manifest.mods().size() - usable.size());
+            parsed = true;
+            LOGGER.info("Read pack index {} with {} mod entr(ies)", index.versionId(), index.files().size());
+            return index.withTempMrpack(tempFile);
+        } finally {
+            if (!parsed) {
+                deleteQuietly(tempFile);
             }
-            return new Manifest(manifest.modpackVersion(), usable);
-        } catch (RuntimeException e) {
-            LOGGER.warn("Malformed manifest.json", e);
-            return null;
         }
     }
 
-    private static boolean isUsable(@Nullable ManifestMod mod) {
-        return mod != null
-                && !isBlank(mod.fileName())
-                && !isBlank(mod.remoteVersion())
-                && !isBlank(mod.downloadUrl());
+    /** @return the download URL of the first {@code *.mrpack} asset, or {@code null}. */
+    @Nullable
+    private static String findLatestMrpackUrl(String owner, String repo) throws IOException, InterruptedException {
+        String endpoint = String.format(Locale.ROOT, LATEST_RELEASE_URL, owner, repo);
+        HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
+                .timeout(REQUEST_TIMEOUT)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/vnd.github+json")
+                .GET()
+                .build();
+        HttpResponse<String> response =
+                HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() != 200) {
+            LOGGER.warn("GitHub release request for {}/{} returned HTTP {}", owner, repo, response.statusCode());
+            return null;
+        }
+
+        JsonElement root = JsonParser.parseString(response.body());
+        if (!root.isJsonObject()) {
+            return null;
+        }
+        JsonElement assetsElement = root.getAsJsonObject().get("assets");
+        if (assetsElement == null || !assetsElement.isJsonArray()) {
+            return null;
+        }
+
+        JsonArray assets = assetsElement.getAsJsonArray();
+        for (JsonElement assetElement : assets) {
+            if (!assetElement.isJsonObject()) {
+                continue;
+            }
+            JsonObject asset = assetElement.getAsJsonObject();
+            String name = asString(asset.get("name"));
+            if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(MRPACK_SUFFIX)) {
+                continue;
+            }
+            String url = asString(asset.get("browser_download_url"));
+            if (url != null) {
+                LOGGER.info("Using pack asset {}", name);
+                return url;
+            }
+        }
+        return null;
     }
 
-    private static boolean isBlank(@Nullable String value) {
-        return value == null || value.isBlank();
+    private static void download(String url, Path destination) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(REQUEST_TIMEOUT)
+                .header("User-Agent", USER_AGENT)
+                .GET()
+                .build();
+        HttpResponse<Path> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofFile(destination,
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING));
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IOException("HTTP " + response.statusCode() + " while downloading " + url);
+        }
+    }
+
+    /** Streams the zip and parses {@code modrinth.index.json} from it. */
+    @Nullable
+    private static PackIndex readIndex(Path mrpack) throws IOException {
+        String json = null;
+        try (InputStream in = Files.newInputStream(mrpack);
+             ZipInputStream zip = new ZipInputStream(in)) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                String name = entry.getName();
+                if (INDEX_NAME.equals(name) || name.endsWith("/" + INDEX_NAME)) {
+                    json = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+                    break;
+                }
+            }
+        }
+        if (json == null) {
+            LOGGER.warn("{} is not a valid modpack: {} missing", mrpack.getFileName(), INDEX_NAME);
+            return null;
+        }
+
+        PackIndex parsed;
+        try {
+            parsed = GSON.fromJson(json, PackIndex.class);
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not parse {} in {}", INDEX_NAME, mrpack.getFileName(), e);
+            return null;
+        }
+        if (parsed == null) {
+            return null;
+        }
+        return new PackIndex(parsed.formatVersion(), parsed.versionId(), parsed.dependencies(),
+                keepModEntries(parsed.files()), null);
+    }
+
+    /** Drops everything stage A does not handle: non-{@code mods/} paths and client-unsupported files. */
+    private static List<PackFile> keepModEntries(List<PackFile> files) {
+        List<PackFile> kept = new ArrayList<>();
+        for (PackFile file : files) {
+            if (file == null || file.path() == null || file.path().isBlank()) {
+                continue;
+            }
+            String safePath = file.path().replace('\\', '/');
+            if (safePath.startsWith("/") || safePath.contains("..")) {
+                LOGGER.warn("Ignoring pack entry with a suspicious path: {}", file.path());
+                continue;
+            }
+            if (PackCategory.of(safePath) != PackCategory.MODS) {
+                continue;
+            }
+            if (file.env() != null && !file.env().isClientSupported()) {
+                continue;
+            }
+            if (file.sha512() == null || file.firstDownload() == null) {
+                LOGGER.warn("Skipping pack entry {} without sha512 or download url", file.path());
+                continue;
+            }
+            kept.add(file);
+        }
+        return kept;
+    }
+
+    @Nullable
+    private static String asString(@Nullable JsonElement element) {
+        if (element == null || element.isJsonNull() || !element.isJsonPrimitive()) {
+            return null;
+        }
+        String value = element.getAsString();
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private static void deleteQuietly(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            LOGGER.warn("Could not delete temporary pack {}", path, e);
+        }
     }
 }

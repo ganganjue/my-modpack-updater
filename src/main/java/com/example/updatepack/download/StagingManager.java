@@ -15,12 +15,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -35,7 +31,7 @@ import javax.annotation.Nullable;
 import org.slf4j.Logger;
 
 import com.example.updatepack.network.GitHubMirror;
-import com.example.updatepack.network.ManifestMod;
+import com.example.updatepack.util.Hashing;
 import com.mojang.logging.LogUtils;
 
 import net.neoforged.fml.loading.FMLPaths;
@@ -91,57 +87,44 @@ public final class StagingManager {
     }
 
     /**
-     * Downloads {@code mod} into the staging directory and verifies its SHA-256.
+     * Downloads one pack file into the staging directory and verifies its SHA-512.
      *
-     * @return the staged jar (inside {@link #getStagingDir()})
-     * @throws IOException on a failed transfer, a missing/blank hash, a hash mismatch, or an
-     *                     unusable file name. The temporary file is always removed on failure.
+     * @param fileName        bare file name from the pack entry
+     * @param downloadUrl     URL taken from the pack index ({@code files[].downloads}) as-is
+     * @param expectedSha512  SHA-512 from the pack index, lower case hex
+     * @return the staged file (inside {@link #getStagingDir()})
+     * @throws IOException on a failed transfer, a missing hash, a mismatch, or an unusable file name;
+     *                     the temporary file is always removed on failure
      */
-    public Path downloadToStaging(ManifestMod mod) throws IOException {
-        return this.downloadToStaging(mod, GitHubMirror.DIRECT, null);
-    }
-
-    public Path downloadToStaging(ManifestMod mod, GitHubMirror mirror) throws IOException {
-        return this.downloadToStaging(mod, mirror, null);
-    }
-
-    /**
-     * Variant used by the download queue: identical, but reports transfer progress.
-     *
-     * <p>The mirror only changes where the bytes come from; the SHA-256 check below still runs, so a
-     * mirror that serves tampered content fails the update instead of installing it.</p>
-     */
-    public Path downloadToStaging(ManifestMod mod, GitHubMirror mirror,
-                                  @Nullable Consumer<DownloadProgress> progressListener) throws IOException {
-        String fileName = requireSafeFileName(mod.fileName());
-        String expectedHash = mod.sha256();
-        if (expectedHash == null || expectedHash.isBlank()) {
-            throw new IOException("Manifest entry for " + fileName + " has no sha256; refusing to stage an unverified jar");
+    public Path downloadToStaging(String fileName, String downloadUrl, String expectedSha512,
+                                  GitHubMirror mirror, @Nullable Consumer<DownloadProgress> listener) throws IOException {
+        String safeName = requireSafeFileName(fileName);
+        if (expectedSha512 == null || expectedSha512.isBlank()) {
+            throw new IOException("Pack entry for " + safeName + " has no sha512; refusing to stage an unverified file");
         }
-        String url = mod.downloadUrl();
-        if (url == null || url.isBlank()) {
-            throw new IOException("Manifest entry for " + fileName + " has no download url");
+        if (downloadUrl == null || downloadUrl.isBlank()) {
+            throw new IOException("Pack entry for " + safeName + " has no download url");
         }
-        url = mirror.apply(url);
+        String url = mirror.apply(downloadUrl.trim());
 
         Path staging = this.getStagingDir();
         Files.createDirectories(staging);
-        Path target = staging.resolve(fileName);
-        Path temp = staging.resolve(fileName + TEMP_SUFFIX);
+        Path target = staging.resolve(safeName);
+        Path temp = staging.resolve(safeName + TEMP_SUFFIX);
 
         boolean staged = false;
         try {
-            download(url, temp, progressListener);
+            download(url, temp, listener);
 
-            String actualHash = sha256(temp);
-            if (!actualHash.equalsIgnoreCase(expectedHash.trim())) {
-                throw new IOException("SHA-256 mismatch for " + fileName
-                        + ": expected " + expectedHash + " but got " + actualHash);
+            String actualHash = Hashing.sha512(temp);
+            if (!actualHash.equalsIgnoreCase(expectedSha512.trim())) {
+                throw new IOException("SHA-512 mismatch for " + safeName
+                        + ": expected " + expectedSha512 + " but got " + actualHash);
             }
 
             moveIntoPlace(temp, target);
             staged = true;
-            LOGGER.info("Staged {} ({} bytes)", fileName, Files.size(target));
+            LOGGER.info("Staged {} ({} bytes)", safeName, Files.size(target));
             return target;
         } finally {
             if (!staged) {
@@ -377,29 +360,6 @@ public final class StagingManager {
 
     /* ------------------------------------------------------------------ helpers */
 
-    /**
-     * Streams the file through SHA-256; never loads the whole jar into memory.
-     *
-     * @return lower case hex digest
-     */
-    public static String sha256(Path file) throws IOException {
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is required by the JVM spec but is missing", e);
-        }
-
-        try (InputStream in = Files.newInputStream(file);
-             DigestInputStream digesting = new DigestInputStream(in, digest)) {
-            byte[] buffer = new byte[8 * 1024];
-            while (digesting.read(buffer) != -1) {
-                // digest is updated as a side effect of reading
-            }
-        }
-        return HexFormat.of().formatHex(digest.digest());
-    }
-
     /** Same-directory rename, which is atomic on every file system used for a game directory. */
     private static void moveIntoPlace(Path source, Path target) throws IOException {
         try {
@@ -418,11 +378,11 @@ public final class StagingManager {
      */
     private static String requireSafeFileName(String fileName) throws IOException {
         if (fileName == null || fileName.isBlank()) {
-            throw new IOException("Manifest entry has an empty file name");
+            throw new IOException("Pack entry has an empty file name");
         }
         if (fileName.indexOf('/') >= 0 || fileName.indexOf('\\') >= 0
                 || fileName.equals(".") || fileName.equals("..")) {
-            throw new IOException("Refusing unsafe file name in manifest: " + fileName);
+            throw new IOException("Refusing unsafe file name in the pack: " + fileName);
         }
         return fileName;
     }

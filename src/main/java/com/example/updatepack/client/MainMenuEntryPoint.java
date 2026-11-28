@@ -101,7 +101,7 @@ public final class MainMenuEntryPoint {
         int downloading = UpdateSession.count(UpdateStatus.DOWNLOADING);
         int updatable = UpdateSession.hasItems()
                 ? UpdateSession.count(UpdateStatus.UPDATABLE)
-                : (result == null ? 0 : result.updates());
+                : (result == null ? 0 : UpdateCheck.countUpdatable(result.items()));
 
         Component line;
         int color;

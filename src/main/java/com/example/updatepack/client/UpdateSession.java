@@ -20,7 +20,7 @@ import net.minecraft.client.Minecraft;
  *
  * <p>Downloads keep running after the screen is closed and reopened, so their status and progress
  * cannot live in the screen. Everything the list shows is read from here; the screen only renders
- * it. All mutation happens on the client thread, the lock is belt and braces.</p>
+ * it. Rows are keyed by pack path ({@code mods/xxx.jar}), which is unique per pack entry.</p>
  */
 public final class UpdateSession {
     private static final Object LOCK = new Object();
@@ -53,46 +53,46 @@ public final class UpdateSession {
     }
 
     /**
-     * Adopts freshly computed rows, keeping any row that is already downloading, waiting for a
-     * restart or failed (those carry state the manifest cannot express).
+     * Adopts freshly built rows, keeping any row that is already downloading, waiting for a restart
+     * or failed (those carry state the pack index cannot express).
      */
     public static void merge(List<ModUpdateItem> baseItems) {
         synchronized (LOCK) {
-            List<String> names = new ArrayList<>(baseItems.size());
+            List<String> paths = new ArrayList<>(baseItems.size());
             for (ModUpdateItem base : baseItems) {
-                names.add(base.fileName());
-                ModUpdateItem existing = ITEMS.get(base.fileName());
+                paths.add(base.path());
+                ModUpdateItem existing = ITEMS.get(base.path());
                 if (existing != null && existing.status() != UpdateStatus.UPDATABLE
                         && existing.status() != UpdateStatus.UP_TO_DATE) {
                     continue;
                 }
-                ITEMS.put(base.fileName(), base);
+                ITEMS.put(base.path(), base);
                 if (existing == null || existing.status() != base.status()) {
-                    PROGRESS.remove(base.fileName());
+                    PROGRESS.remove(base.path());
                 }
             }
-            ITEMS.keySet().retainAll(names);
+            ITEMS.keySet().retainAll(paths);
         }
     }
 
     /** Stores a row state; leaving DOWNLOADING drops its progress sample. */
     public static void putItem(ModUpdateItem item) {
         synchronized (LOCK) {
-            ITEMS.put(item.fileName(), item);
+            ITEMS.put(item.path(), item);
             if (item.status() != UpdateStatus.DOWNLOADING) {
-                PROGRESS.remove(item.fileName());
+                PROGRESS.remove(item.path());
             }
         }
     }
 
-    public static void putProgress(String fileName, DownloadProgress progress) {
-        PROGRESS.put(fileName, progress);
+    public static void putProgress(String path, DownloadProgress progress) {
+        PROGRESS.put(path, progress);
     }
 
     @Nullable
-    public static ModUpdateItem item(String fileName) {
+    public static ModUpdateItem item(String path) {
         synchronized (LOCK) {
-            return ITEMS.get(fileName);
+            return ITEMS.get(path);
         }
     }
 
@@ -102,18 +102,18 @@ public final class UpdateSession {
         }
     }
 
-    public static List<String> fileNames() {
+    public static List<String> paths() {
         synchronized (LOCK) {
             return List.copyOf(ITEMS.keySet());
         }
     }
 
     @Nullable
-    public static DownloadProgress progress(String fileName) {
-        return PROGRESS.get(fileName);
+    public static DownloadProgress progress(String path) {
+        return PROGRESS.get(path);
     }
 
-    /** @return whether any row is known yet; false until the first manifest is applied. */
+    /** @return whether any row is known yet; false until the first pack index is applied. */
     public static boolean hasItems() {
         synchronized (LOCK) {
             return !ITEMS.isEmpty();

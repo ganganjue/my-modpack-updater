@@ -32,5 +32,12 @@
   "gui.updatepack.toast.title": "Modpack update",
   "gui.updatepack.toast.updates": "%s mod(s) can be updated. Open \"Modpack Update\" to see them.",
   "gui.updatepack.main_menu.restart": "%s mod update(s) downloaded, restart to apply",
-  "gui.updatepack.main_menu.downloading": "Downloading updates in the background..."
+  "gui.updatepack.main_menu.downloading": "Downloading updates in the background...",
+  "gui.updatepack.tab.mods": "Mods",
+  "gui.updatepack.tab.resourcepacks": "Resource packs",
+  "gui.updatepack.tab.shaders": "Shaders",
+  "gui.updatepack.tab.configs": "Configs",
+  "gui.updatepack.empty": "Nothing to update here",
+  "gui.updatepack.marker.new": "New",
+  "gui.updatepack.marker.replace": "Replace"
 }

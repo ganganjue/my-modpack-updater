@@ -22,7 +22,6 @@ import org.slf4j.Logger;
 import com.example.updatepack.client.ui.ModUpdateItem;
 import com.example.updatepack.client.ui.UpdateStatus;
 import com.example.updatepack.network.GitHubMirror;
-import com.example.updatepack.network.ManifestMod;
 import com.example.updatepack.plan.PlanEntry;
 import com.example.updatepack.plan.UpdatePlanStore;
 import com.mojang.logging.LogUtils;
@@ -153,23 +152,26 @@ public final class DownloadQueue {
 
     /** Blocking part; runs on a pool thread and converts failures into a FAILED item. */
     private ModUpdateItem stage(ModUpdateItem item, StagingManager staging, UpdatePlanStore plan) {
-        ManifestMod mod = new ManifestMod(item.fileName(), item.remoteVersion(), item.downloadUrl(),
-                item.sha256(), item.modId());
+        String downloadUrl = item.downloads().isEmpty() ? null : item.downloads().get(0);
+        if (downloadUrl == null || downloadUrl.isBlank()) {
+            return item.withStatus(UpdateStatus.FAILED, "Pack entry has no download url");
+        }
+
         Consumer<DownloadProgress> progress = update -> {
             BiConsumer<String, DownloadProgress> sink = this.progressSink;
             if (sink == null) {
                 return;
             }
-            this.callbackExecutor.execute(() -> sink.accept(item.fileName(), update));
+            this.callbackExecutor.execute(() -> sink.accept(item.path(), update));
         };
 
         try {
-            staging.downloadToStaging(mod, this.mirror, progress);
-            plan.appendEntry(new PlanEntry(mod.fileName(), mod.fileName()));
-            LOGGER.info("Staged {}", mod.fileName());
+            staging.downloadToStaging(item.fileName(), downloadUrl, item.sha512(), this.mirror, progress);
+            plan.appendEntry(new PlanEntry(item.fileName(), item.fileName(), item.path()));
+            LOGGER.info("Staged {}", item.fileName());
             return item.withStatus(UpdateStatus.PENDING_RESTART, null);
         } catch (IOException | RuntimeException e) {
-            LOGGER.warn("Failed to stage {}", mod.fileName(), e);
+            LOGGER.warn("Failed to stage {}", item.fileName(), e);
             return item.withStatus(UpdateStatus.FAILED, messageOf(e));
         }
     }

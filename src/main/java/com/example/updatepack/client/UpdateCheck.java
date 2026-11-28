@@ -1,27 +1,37 @@
 package com.example.updatepack.client;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.annotation.Nullable;
 
 import com.example.updatepack.Updatepack;
+import com.example.updatepack.client.ui.ModUpdateItem;
+import com.example.updatepack.client.ui.UpdateStatus;
 import com.example.updatepack.network.GitHubClient;
-import com.example.updatepack.network.Manifest;
-import com.example.updatepack.util.LocalModsScanner;
-import com.example.updatepack.util.ManifestCache;
-import com.example.updatepack.util.ManifestStatus;
+import com.example.updatepack.network.PackFile;
+import com.example.updatepack.network.PackIndex;
+import com.example.updatepack.util.Hashing;
+import com.example.updatepack.util.PackIndexCache;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.network.chat.Component;
+import net.neoforged.fml.loading.FMLPaths;
 
 /**
  * Checks the modpack repository once per game launch and remembers the outcome.
  *
  * <p>The main menu kicks this off, so the update screen can open with data already available and a
- * player sees whether anything needs updating without opening anything. Results are cached on disk
- * as well, so the screen can paint instantly even before this check completes.</p>
+ * player sees whether anything needs updating without opening anything. The parsed index is cached
+ * on disk as well, so the screen can paint instantly even before this check completes.</p>
+ *
+ * <p>Comparison is by SHA-512: a pack entry is up to date when the local jar has the same hash.</p>
  */
 public final class UpdateCheck {
     // Configure the modpack repository here before distributing the mod.
@@ -29,19 +39,22 @@ public final class UpdateCheck {
     public static final String REPO = "Updatepack";
 
     private static final SystemToast.SystemToastId TOAST_ID = new SystemToast.SystemToastId(6000L);
-    private static final ManifestCache CACHE = new ManifestCache();
+    private static final PackIndexCache CACHE = new PackIndexCache();
     private static final AtomicBoolean STARTED = new AtomicBoolean();
 
     private static volatile Result latest;
     private static CompletableFuture<Result> current = CompletableFuture.completedFuture(null);
 
     /**
-     * @param manifest  the fetched manifest, or {@code null} when the check failed
-     * @param updates   number of entries that need an update
+     * @param index     the parsed pack index, or {@code null} when the check failed
+     * @param items     rows built from the index against the installed jars
      * @param checkedAt epoch millis of the check
-     * @param failed    whether the check itself failed (offline, HTTP error, bad JSON)
+     * @param failed    whether the check itself failed (offline, no asset, bad index)
      */
-    public record Result(@Nullable Manifest manifest, int updates, long checkedAt, boolean failed) {
+    public record Result(@Nullable PackIndex index, List<ModUpdateItem> items, long checkedAt, boolean failed) {
+        public Result {
+            items = items == null ? List.of() : List.copyOf(items);
+        }
     }
 
     private UpdateCheck() {}
@@ -72,32 +85,77 @@ public final class UpdateCheck {
     }
 
     private static CompletableFuture<Result> run(boolean notify) {
-        return GitHubClient.fetchLatestManifest(OWNER, REPO)
+        return GitHubClient.fetchLatestPackIndex(OWNER, REPO)
                 .thenApply(UpdateCheck::prepare)
                 .thenApplyAsync(result -> {
                     latest = result;
-                    if (notify && !result.failed() && result.updates() > 0) {
-                        showToast(result.updates());
+                    if (notify && !result.failed()) {
+                        int updates = countUpdatable(result.items());
+                        if (updates > 0) {
+                            showToast(updates);
+                        }
                     }
                     return result;
                 }, Minecraft.getInstance());
     }
 
-    /** Runs on a worker thread: scans {@code mods/} and refreshes the disk cache. */
-    private static Result prepare(@Nullable Manifest manifest) {
-        if (manifest == null) {
-            return new Result(null, 0, System.currentTimeMillis(), true);
+    /** Runs on a worker thread: refreshes the disk cache and hashes the installed jars. */
+    private static Result prepare(@Nullable PackIndex index) {
+        if (index == null) {
+            return new Result(null, List.of(), System.currentTimeMillis(), true);
         }
-        CACHE.save(OWNER, REPO, manifest);
+        CACHE.save(OWNER, REPO, index);
+        return new Result(index, buildItems(index), System.currentTimeMillis(), false);
+    }
 
-        LocalModsScanner.Index index;
-        try {
-            index = LocalModsScanner.scan();
-        } catch (RuntimeException e) {
-            Updatepack.LOGGER.warn("Could not scan the mods folder; counting every entry as unknown", e);
-            index = LocalModsScanner.Index.EMPTY;
+    /**
+     * Builds the rows for one index against the local {@code mods/} folder.
+     *
+     * <p>Blocking (it hashes local jars); call it from a worker thread. The size from the index is
+     * used as a cheap pre-check so unchanged files usually need no hashing at all.</p>
+     */
+    public static List<ModUpdateItem> buildItems(PackIndex index) {
+        Path modsDir = FMLPaths.MODSDIR.get();
+        List<ModUpdateItem> items = new ArrayList<>(index.files().size());
+        for (PackFile file : index.files()) {
+            String fileName = file.fileName();
+            Path local = modsDir.resolve(fileName);
+            boolean installed = Files.isRegularFile(local);
+            boolean upToDate = installed && matches(local, file.sha512(), file.fileSize());
+            items.add(new ModUpdateItem(
+                    file.path(),
+                    fileName,
+                    file.sha512(),
+                    file.downloads(),
+                    file.fileSize(),
+                    installed,
+                    upToDate ? UpdateStatus.UP_TO_DATE : UpdateStatus.UPDATABLE,
+                    null));
         }
-        return new Result(manifest, ManifestStatus.countUpdates(manifest, index), System.currentTimeMillis(), false);
+        return List.copyOf(items);
+    }
+
+    private static boolean matches(Path local, String expectedSha512, long expectedSize) {
+        try {
+            if (expectedSize > 0 && Files.size(local) != expectedSize) {
+                return false;
+            }
+            return expectedSha512.equalsIgnoreCase(Hashing.sha512(local));
+        } catch (IOException e) {
+            Updatepack.LOGGER.warn("Could not hash {}; treating it as outdated", local, e);
+            return false;
+        }
+    }
+
+    /** @return how many rows currently need an update. */
+    public static int countUpdatable(List<ModUpdateItem> items) {
+        int count = 0;
+        for (ModUpdateItem item : items) {
+            if (item.status() == UpdateStatus.UPDATABLE) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static void showToast(int updates) {

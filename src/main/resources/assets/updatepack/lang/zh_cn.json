@@ -32,5 +32,12 @@
   "gui.updatepack.toast.title": "整合包更新",
   "gui.updatepack.toast.updates": "发现 %s 个可更新的模组，点击「整合包更新」查看",
   "gui.updatepack.main_menu.restart": "已下载 %s 个模组更新，重启游戏生效",
-  "gui.updatepack.main_menu.downloading": "正在后台下载更新..."
+  "gui.updatepack.main_menu.downloading": "正在后台下载更新...",
+  "gui.updatepack.tab.mods": "模组",
+  "gui.updatepack.tab.resourcepacks": "资源包",
+  "gui.updatepack.tab.shaders": "光影",
+  "gui.updatepack.tab.configs": "配置",
+  "gui.updatepack.empty": "暂无此类更新",
+  "gui.updatepack.marker.new": "新增",
+  "gui.updatepack.marker.replace": "替换"
 }

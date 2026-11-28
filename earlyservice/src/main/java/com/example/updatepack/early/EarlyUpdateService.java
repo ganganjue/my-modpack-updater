@@ -97,13 +97,12 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
             return;
         }
 
-        Path modsDir = gameDir.resolve(MODS_DIR);
         Path stagingDir = gameDir.resolve(STAGING_DIR);
         Path backupDir = gameDir.resolve(BACKUP_DIR);
 
         boolean allApplied = true;
         for (Entry entry : entries) {
-            allApplied &= applyEntry(entry, modsDir, stagingDir, backupDir);
+            allApplied &= applyEntry(entry, gameDir, stagingDir, backupDir);
         }
 
         // Leave no empty folder behind once everything has been moved out of it.
@@ -118,14 +117,20 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
     }
 
     /** @return {@code true} when the entry no longer needs to be retried. Never throws. */
-    private static boolean applyEntry(Entry entry, Path modsDir, Path stagingDir, Path backupDir) {
+    private static boolean applyEntry(Entry entry, Path gameDir, Path stagingDir, Path backupDir) {
         try {
             if (!isSafeFileName(entry.oldFile()) || !isSafeFileName(entry.newFile())) {
                 LOGGER.error("{} refusing plan entry with an unsafe file name: {}", TAG, entry);
                 return true; // drop it, retrying will not help
             }
 
-            Path oldJar = modsDir.resolve(entry.oldFile());
+            String relativePath = entry.path() != null ? entry.path() : MODS_DIR + "/" + entry.oldFile();
+            Path target = gameDir.resolve(relativePath).normalize();
+            if (!isSafeRelativePath(relativePath) || !target.startsWith(gameDir)) {
+                LOGGER.error("{} refusing plan entry outside the game directory: {}", TAG, entry);
+                return true;
+            }
+
             Path stagedJar = stagingDir.resolve(entry.newFile());
             Path backupJar = backupDir.resolve(entry.oldFile());
 
@@ -134,21 +139,33 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                 return false; // keep the entry so a later download can still apply it
             }
 
-            Files.createDirectories(modsDir);
+            Path parent = target.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
             Files.createDirectories(backupDir);
 
-            if (Files.isRegularFile(oldJar)) {
-                Files.move(oldJar, backupJar, StandardCopyOption.REPLACE_EXISTING);
+            if (Files.isRegularFile(target)) {
+                Files.move(target, backupJar, StandardCopyOption.REPLACE_EXISTING);
                 LOGGER.debug("{} backed up {} to {}", TAG, entry.oldFile(), backupJar);
             }
 
-            Files.move(stagedJar, oldJar, StandardCopyOption.REPLACE_EXISTING);
-            LOGGER.info("{} replaced {} with staged {}", TAG, entry.oldFile(), entry.newFile());
+            Files.move(stagedJar, target, StandardCopyOption.REPLACE_EXISTING);
+            LOGGER.info("{} replaced {} with staged {}", TAG, relativePath, entry.newFile());
             return true;
         } catch (Exception e) {
             LOGGER.error("{} apply update failed for {}", TAG, entry, e);
             return false;
         }
+    }
+
+    /** A pack relative path must stay inside the game directory. */
+    private static boolean isSafeRelativePath(String path) {
+        if (path.isBlank() || path.startsWith("/") || path.startsWith("\\")) {
+            return false;
+        }
+        String normalised = path.replace('\\', '/');
+        return !normalised.contains("../") && !normalised.endsWith("/..") && !normalised.equals("..");
     }
 
     /** @return the entries, an empty list for a plan without entries, or {@code null} if unparsable. */
@@ -177,7 +194,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                     LOGGER.warn("{} skipping malformed plan entry: {}", TAG, object);
                     continue;
                 }
-                entries.add(new Entry(oldFile, newFile));
+                entries.add(new Entry(oldFile, newFile, stringField(object, "path")));
             }
             return entries;
         } catch (IOException | RuntimeException e) {
@@ -231,7 +248,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
         }
     }
 
-    private record Entry(String oldFile, String newFile) {
+    private record Entry(String oldFile, String newFile, String path) {
         @Override
         public String toString() {
             return this.oldFile + " -> " + this.newFile;

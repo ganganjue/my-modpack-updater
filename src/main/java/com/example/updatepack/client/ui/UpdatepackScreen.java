@@ -1,8 +1,12 @@
 package com.example.updatepack.client.ui;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 import javax.annotation.Nullable;
@@ -13,13 +17,11 @@ import com.example.updatepack.client.UpdateSession;
 import com.example.updatepack.download.DownloadProgress;
 import com.example.updatepack.download.StagingManager;
 import com.example.updatepack.network.GitHubMirror;
-import com.example.updatepack.network.Manifest;
-import com.example.updatepack.network.ManifestMod;
 import com.example.updatepack.network.MirrorProbe;
+import com.example.updatepack.network.PackCategory;
+import com.example.updatepack.network.PackIndex;
 import com.example.updatepack.plan.UpdatePlanStore;
-import com.example.updatepack.util.LocalModsScanner;
-import com.example.updatepack.util.ManifestCache;
-import com.example.updatepack.util.ManifestStatus;
+import com.example.updatepack.util.PackIndexCache;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -34,15 +36,16 @@ import net.minecraft.network.chat.Component;
 /**
  * Modpack update screen.
  *
- * <p>All state lives in {@link UpdateSession}, so closing this screen neither interrupts downloads
- * nor loses their progress; reopening it simply renders what is already happening. {@code mods/} is
- * never written here: the staged jars plus {@code update-plan.json} are applied by the early
- * service on the next launch.</p>
+ * <p>Shows one category at a time; stage A only fills the mods tab. All state lives in
+ * {@link UpdateSession}, so closing this screen neither interrupts downloads nor loses their
+ * progress. {@code mods/} is never written here: the staged jars plus {@code update-plan.json} are
+ * applied by the early service on the next launch.</p>
  */
 public class UpdatepackScreen extends Screen {
     private static final Component TITLE = Component.translatable("gui.updatepack.update_screen.title");
     private static final Component CHECKING = Component.translatable("gui.updatepack.checking");
     private static final Component FETCH_FAILED = Component.translatable("gui.updatepack.error.fetch");
+    private static final Component EMPTY_LIST = Component.translatable("gui.updatepack.empty");
     private static final Component PENDING_HINT = Component.translatable("gui.updatepack.hint.pending");
     private static final Component SUMMARY_DOWNLOADING = Component.translatable("gui.updatepack.summary.downloading");
     private static final Component SUMMARY_ALL_PENDING = Component.translatable("gui.updatepack.summary.all_pending");
@@ -55,10 +58,18 @@ public class UpdatepackScreen extends Screen {
     private static final Component MIRROR_PROBING = Component.translatable("gui.updatepack.mirror.probing");
     private static final Component SOURCE_LIVE = Component.translatable("gui.updatepack.source.live");
     private static final Component SOURCE_CACHED_LONG = Component.translatable("gui.updatepack.source.cached_long");
+    private static final Component MARKER_NEW = Component.translatable("gui.updatepack.marker.new");
+    private static final Component MARKER_REPLACE = Component.translatable("gui.updatepack.marker.replace");
+
+    private static final Map<PackCategory, Component> TAB_LABELS = createTabLabels();
 
     private static final int TITLE_Y = 18;
     private static final int SUMMARY_Y = 34;
-    private static final int LIST_TOP = 52;
+    private static final int TABS_Y = 46;
+    private static final int TAB_HEIGHT = 18;
+    private static final int TAB_WIDTH = 72;
+    private static final int TAB_GAP = 4;
+    private static final int LIST_TOP = 68;
     private static final int FOOTER_HEIGHT = 40;
 
     private static final int ENTRY_HEIGHT = 36;
@@ -72,8 +83,10 @@ public class UpdatepackScreen extends Screen {
 
     private final StagingManager stagingManager = new StagingManager();
     private final UpdatePlanStore planStore = new UpdatePlanStore();
-    private final ManifestCache manifestCache = new ManifestCache();
+    private final PackIndexCache packCache = new PackIndexCache();
+    private final Map<PackCategory, Button> tabButtons = new EnumMap<>(PackCategory.class);
 
+    private PackCategory currentCategory = PackCategory.MODS;
     /** Guards the cache/fetch kick-off in {@link #init()}, which also runs on window resize. */
     private boolean started;
     private boolean refreshing;
@@ -82,15 +95,15 @@ public class UpdatepackScreen extends Screen {
     /** Epoch millis of the fetch the currently displayed rows came from; null when unknown. */
     @Nullable
     private Long fetchedAt;
-    /** First release asset URL, used as the speed probe target. */
+    /** First download URL of the pack, used as the speed probe target. */
     @Nullable
     private String probeTargetUrl;
     private GitHubMirror selectedMirror = GitHubMirror.DIRECT;
     @Nullable
     private MirrorProbe.Result selectedResult;
-    /** File names the list widget currently shows, so it is only rebuilt when the set changes. */
+    /** Rows currently in the list widget, so it is only rebuilt when the visible set changes. */
     @Nullable
-    private List<String> renderedFiles;
+    private List<String> renderedPaths;
     @Nullable
     private ModList modList;
     @Nullable
@@ -102,9 +115,31 @@ public class UpdatepackScreen extends Screen {
         super(TITLE);
     }
 
+    private static Map<PackCategory, Component> createTabLabels() {
+        Map<PackCategory, Component> labels = new EnumMap<>(PackCategory.class);
+        labels.put(PackCategory.MODS, Component.translatable("gui.updatepack.tab.mods"));
+        labels.put(PackCategory.RESOURCE_PACKS, Component.translatable("gui.updatepack.tab.resourcepacks"));
+        labels.put(PackCategory.SHADERS, Component.translatable("gui.updatepack.tab.shaders"));
+        labels.put(PackCategory.CONFIGS, Component.translatable("gui.updatepack.tab.configs"));
+        return labels;
+    }
+
     @Override
     protected void init() {
         super.init();
+
+        this.tabButtons.clear();
+        PackCategory[] categories = PackCategory.values();
+        int totalWidth = categories.length * TAB_WIDTH + (categories.length - 1) * TAB_GAP;
+        int tabX = this.width / 2 - totalWidth / 2;
+        for (PackCategory category : categories) {
+            Button tab = this.addRenderableWidget(Button.builder(TAB_LABELS.get(category),
+                            button -> this.switchCategory(category))
+                    .bounds(tabX, TABS_Y, TAB_WIDTH, TAB_HEIGHT)
+                    .build());
+            this.tabButtons.put(category, tab);
+            tabX += TAB_WIDTH + TAB_GAP;
+        }
 
         int listHeight = Math.max(ENTRY_HEIGHT * 2, this.height - LIST_TOP - FOOTER_HEIGHT);
         this.modList = this.addRenderableWidget(
@@ -122,14 +157,35 @@ public class UpdatepackScreen extends Screen {
         this.addRenderableWidget(Button.builder(BUTTON_PROBE, button -> this.probeMirrors())
                 .bounds(8, footerY, 56, BUTTON_HEIGHT)
                 .build());
-        this.refreshButton = this.addRenderableWidget(Button.builder(BUTTON_REFRESH, button -> this.refreshManifest())
+        this.refreshButton = this.addRenderableWidget(Button.builder(BUTTON_REFRESH, button -> this.refreshPack())
                 .bounds(this.width - 64, footerY, 56, BUTTON_HEIGHT)
                 .build());
 
         // The queue is a session singleton; wiring the sink here is idempotent.
         UpdateSession.queue().setProgressSink(UpdateSession::putProgress);
+        this.renderedPaths = null;
         this.syncWidgetState();
         this.startLoading();
+    }
+
+    /**
+     * Deletes the temporary {@code .mrpack} downloaded for this session.
+     *
+     * <p>Stage A does not need it after parsing; stage C will keep it until the overrides are
+     * extracted.</p>
+     */
+    @Override
+    public void removed() {
+        super.removed();
+        UpdateCheck.Result result = UpdateCheck.latest();
+        PackIndex index = result == null ? null : result.index();
+        if (index != null && index.tempMrpack() != null) {
+            try {
+                Files.deleteIfExists(index.tempMrpack());
+            } catch (IOException e) {
+                Updatepack.LOGGER.warn("Could not delete the temporary pack {}", index.tempMrpack(), e);
+            }
+        }
     }
 
     @Override
@@ -141,6 +197,9 @@ public class UpdatepackScreen extends Screen {
 
         graphics.drawCenteredString(this.font, this.title, this.width / 2, TITLE_Y, TEXT_COLOR);
         graphics.drawCenteredString(this.font, this.summaryComponent(), this.width / 2, SUMMARY_Y, SUBTLE_TEXT_COLOR);
+        if (this.visiblePaths().isEmpty()) {
+            graphics.drawCenteredString(this.font, EMPTY_LIST, this.width / 2, LIST_TOP + 20, SUBTLE_TEXT_COLOR);
+        }
         this.renderSourceLine(graphics);
     }
 
@@ -163,16 +222,22 @@ public class UpdatepackScreen extends Screen {
         }
         this.started = true;
 
-        ManifestCache.Snapshot snapshot = this.manifestCache.load(UpdateCheck.OWNER, UpdateCheck.REPO);
-        if (snapshot != null) {
+        PackIndexCache.Snapshot snapshot = this.packCache.load(UpdateCheck.OWNER, UpdateCheck.REPO);
+        if (snapshot != null && snapshot.index() != null) {
             this.fetchedAt = snapshot.fetchedAt();
-            this.applyManifest(snapshot.manifest());
+            this.adoptCached(snapshot.index());
         }
         UpdateCheck.ensure().thenAcceptAsync(this::acceptCheckResult, Minecraft.getInstance());
     }
 
-    /** Fetches a fresh manifest; only the refresh button and the retry affordance call this. */
-    private void refreshManifest() {
+    /** Builds rows from a cached index off the client thread, then merges them into the session. */
+    private void adoptCached(PackIndex index) {
+        CompletableFuture.supplyAsync(() -> UpdateCheck.buildItems(index))
+                .thenAcceptAsync(UpdateSession::merge, Minecraft.getInstance());
+    }
+
+    /** Fetches a fresh pack index; only the refresh button and the retry affordance call this. */
+    private void refreshPack() {
         if (this.refreshing) {
             return;
         }
@@ -188,83 +253,50 @@ public class UpdatepackScreen extends Screen {
         if (result == null) {
             return;
         }
-        if (result.failed() || result.manifest() == null) {
+        if (result.failed() || result.index() == null) {
             // Keep whatever rows we already show (usually from the cache) so they stay readable.
             this.fetchFailed = true;
             return;
         }
         this.fetchedAt = result.checkedAt();
         this.fetchFailed = false;
-        this.applyManifest(result.manifest());
+        UpdateSession.merge(result.items());
+        this.probeTargetUrl = firstDownloadUrl(result.index());
+        this.probeMirrors();
     }
 
-    /** Scans {@code mods/} off the client thread, then hands the rows to the session. */
-    private void applyManifest(Manifest manifest) {
-        CompletableFuture.supplyAsync(() -> {
-            try {
-                return LocalModsScanner.scan();
-            } catch (RuntimeException e) {
-                Updatepack.LOGGER.warn("Could not scan the mods folder; every version is unknown", e);
-                return LocalModsScanner.Index.EMPTY;
-            }
-        }).thenAcceptAsync(localMods -> {
-            UpdateSession.merge(this.toItems(manifest, localMods));
-            this.probeTargetUrl = firstDownloadUrl(manifest);
-            this.fetchFailed = false;
-            this.probeMirrors();
-        }, Minecraft.getInstance());
-    }
-
-    /** First usable asset URL, used as the mirror speed probe target. */
     @Nullable
-    private static String firstDownloadUrl(Manifest manifest) {
-        for (ManifestMod mod : manifest.mods()) {
-            if (mod.downloadUrl() != null && !mod.downloadUrl().isBlank()) {
-                return mod.downloadUrl();
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Joins manifest entries with the installed versions.
-     *
-     * <p>An unreadable local version stays {@code unknown} and therefore counts as updatable: a
-     * missing version must never hide an update.</p>
-     */
-    private List<ModUpdateItem> toItems(Manifest manifest, LocalModsScanner.Index localMods) {
-        List<ModUpdateItem> result = new ArrayList<>(manifest.mods().size());
-        for (ManifestMod mod : manifest.mods()) {
-            String localVersion = localMods.versionOf(mod.modId(), mod.fileName());
-            UpdateStatus status = ManifestStatus.needsUpdate(localVersion, mod.remoteVersion())
-                    ? UpdateStatus.UPDATABLE
-                    : UpdateStatus.UP_TO_DATE;
-            result.add(new ModUpdateItem(
-                    mod.fileName(),
-                    mod.modId(),
-                    localVersion,
-                    mod.remoteVersion(),
-                    mod.downloadUrl(),
-                    mod.sha256(),
-                    status,
-                    null));
-        }
-        return List.copyOf(result);
+    private static String firstDownloadUrl(PackIndex index) {
+        return index.files().stream()
+                .map(file -> file.firstDownload())
+                .filter(url -> url != null && !url.isBlank())
+                .findFirst()
+                .orElse(null);
     }
 
     /* ------------------------------------------------------------------ actions */
 
+    private void switchCategory(PackCategory category) {
+        if (category == this.currentCategory) {
+            return;
+        }
+        this.currentCategory = category;
+        // Only the visible list changes; nothing is fetched again.
+        this.renderedPaths = null;
+        this.syncWidgetState();
+    }
+
     private void onPrimaryPressed() {
         if (this.fetchFailed) {
-            this.refreshManifest();
+            this.refreshPack();
         } else {
             this.startBatch();
         }
     }
 
-    /** Single row button: stages exactly one jar through the session queue. */
-    private void startDownload(String fileName) {
-        ModUpdateItem item = UpdateSession.item(fileName);
+    /** Single row button: stages exactly one pack file through the session queue. */
+    private void startDownload(String path) {
+        ModUpdateItem item = UpdateSession.item(path);
         if (item == null || !item.status().actionable()) {
             return;
         }
@@ -273,10 +305,11 @@ public class UpdatepackScreen extends Screen {
         UpdateSession.queue().submitOne(downloading, this.stagingManager, this.planStore, UpdateSession::putItem);
     }
 
-    /** "Update all": every updatable row goes to the queue, which keeps three transfers in flight. */
+    /** "Update all": every updatable row of the current tab goes to the queue. */
     private void startBatch() {
-        List<ModUpdateItem> candidates = UpdateSession.items().stream()
-                .filter(item -> item.status() == UpdateStatus.UPDATABLE)
+        List<ModUpdateItem> candidates = this.visiblePaths().stream()
+                .map(UpdateSession::item)
+                .filter(item -> item != null && item.status() == UpdateStatus.UPDATABLE)
                 .toList();
         if (candidates.isEmpty() || UpdateSession.queue().isBatchRunning()) {
             return;
@@ -289,14 +322,14 @@ public class UpdatepackScreen extends Screen {
     }
 
     /**
-     * Measures every GitHub source (direct + mirrors) and keeps the fastest for downloads.
+     * Measures GitHub mirrors and keeps the fastest for downloads.
      *
-     * <p>Runs entirely off the client thread; the result is applied back on it. When nothing
-     * answers, downloads stay on the direct connection.</p>
+     * <p>Mirrors only rewrite {@code https://github.com/...} URLs, so probing is skipped when the
+     * pack points somewhere else (e.g. the Modrinth CDN).</p>
      */
     private void probeMirrors() {
         String target = this.probeTargetUrl;
-        if (target == null || target.isBlank() || this.probing) {
+        if (target == null || !target.startsWith("https://github.com/") || this.probing) {
             return;
         }
         this.probing = true;
@@ -318,23 +351,39 @@ public class UpdatepackScreen extends Screen {
 
     /* ------------------------------------------------------------------ view state */
 
-    /** Keeps the list and the footer buttons in step with the session. */
-    private void syncWidgetState() {
-        List<String> fileNames = UpdateSession.fileNames();
-        if (this.renderedFiles == null || !this.renderedFiles.equals(fileNames)) {
-            this.renderedFiles = fileNames;
-            if (this.modList != null) {
-                this.modList.setItems(fileNames);
+    /** @return paths of the rows that belong to the current tab, in session order. */
+    private List<String> visiblePaths() {
+        List<String> visible = new ArrayList<>();
+        for (String path : UpdateSession.paths()) {
+            if (PackCategory.of(path) == this.currentCategory) {
+                visible.add(path);
             }
         }
+        return List.copyOf(visible);
+    }
+
+    /** Keeps the list, the tabs and the footer buttons in step with the session. */
+    private void syncWidgetState() {
+        List<String> paths = this.visiblePaths();
+        if (this.renderedPaths == null || !this.renderedPaths.equals(paths)) {
+            this.renderedPaths = paths;
+            if (this.modList != null) {
+                this.modList.setItems(paths);
+            }
+        }
+
+        // The selected tab is shown disabled, which is the clearest "active" cue available without
+        // a custom widget.
+        this.tabButtons.forEach((category, button) -> button.active = category != this.currentCategory);
 
         if (this.primaryButton != null) {
             if (this.fetchFailed) {
                 this.primaryButton.setMessage(BUTTON_RECHECK);
                 this.primaryButton.active = true;
             } else {
-                boolean anyUpdatable = UpdateSession.items().stream()
-                        .anyMatch(item -> item.status() == UpdateStatus.UPDATABLE);
+                boolean anyUpdatable = paths.stream()
+                        .map(UpdateSession::item)
+                        .anyMatch(item -> item != null && item.status() == UpdateStatus.UPDATABLE);
                 this.primaryButton.setMessage(BUTTON_UPDATE_ALL);
                 this.primaryButton.active = anyUpdatable && !UpdateSession.queue().isBatchRunning();
             }
@@ -384,11 +433,16 @@ public class UpdatepackScreen extends Screen {
         return SUMMARY_UP_TO_DATE;
     }
 
-    /** Shows how old the data is and which GitHub source the next download will use. */
+    /** Shows how old the data is, and the GitHub source when mirrors actually apply. */
     private void renderSourceLine(GuiGraphics graphics) {
         Component line;
         if (this.probing) {
             line = MIRROR_PROBING;
+        } else if (!this.mirrorsApplicable()) {
+            line = this.freshnessText();
+            if (line == null) {
+                return;
+            }
         } else {
             String millis = this.selectedResult == null ? "-" : String.valueOf(this.selectedResult.millis());
             Component freshness = this.freshnessText();
@@ -403,7 +457,11 @@ public class UpdatepackScreen extends Screen {
                 left, this.height - 22, SUBTLE_TEXT_COLOR, false);
     }
 
-    /** @return "刚刚更新" / "缓存 12 分钟前", or {@code null} before any manifest is known. */
+    private boolean mirrorsApplicable() {
+        return this.probeTargetUrl != null && this.probeTargetUrl.startsWith("https://github.com/");
+    }
+
+    /** @return "刚刚更新" / "缓存 12 分钟前", or {@code null} before any pack index is known. */
     @Nullable
     private Component freshnessText() {
         Long fetched = this.fetchedAt;
@@ -431,8 +489,19 @@ public class UpdatepackScreen extends Screen {
         return String.format(Locale.ROOT, "%.0f KB/s", kilobytes);
     }
 
+    private static String formatSize(long bytes) {
+        if (bytes <= 0) {
+            return "?";
+        }
+        double kilobytes = bytes / 1024.0;
+        if (kilobytes >= 1024.0) {
+            return String.format(Locale.ROOT, "%.1f MB", kilobytes / 1024.0);
+        }
+        return String.format(Locale.ROOT, "%.0f KB", kilobytes);
+    }
+
     /**
-     * Scrolling list of mod rows. Rows render straight from the session, so downloads that finished
+     * Scrolling list of pack rows. Rows render straight from the session, so downloads that finished
      * or progressed while the screen was closed show up correctly on the first frame.
      */
     private static class ModList extends ContainerObjectSelectionList<ModList.Entry> {
@@ -448,27 +517,27 @@ public class UpdatepackScreen extends Screen {
             return Math.min(this.width - 40, ROW_MAX_WIDTH);
         }
 
-        /** Rebuilds the rows for the given file names, in the order of the session map. */
-        void setItems(List<String> fileNames) {
+        /** Rebuilds the rows for the given paths, in the order of the session map. */
+        void setItems(List<String> paths) {
             // clearEntries/addEntry are protected in AbstractSelectionList, hence this wrapper.
             this.clearEntries();
-            for (String fileName : fileNames) {
-                this.addEntry(new Entry(this.owner, fileName));
+            for (String path : paths) {
+                this.addEntry(new Entry(this.owner, path));
             }
             this.setScrollAmount(0.0);
         }
 
         static class Entry extends ContainerObjectSelectionList.Entry<Entry> {
             private final UpdatepackScreen owner;
-            private final String fileName;
+            private final String path;
             private final Button actionButton;
 
-            Entry(UpdatepackScreen owner, String fileName) {
+            Entry(UpdatepackScreen owner, String path) {
                 this.owner = owner;
-                this.fileName = fileName;
+                this.path = path;
                 this.actionButton = Button.builder(
                                 Component.empty(),
-                                button -> owner.startDownload(this.fileName))
+                                button -> owner.startDownload(this.path))
                         .size(ROW_BUTTON_WIDTH, BUTTON_HEIGHT)
                         .build();
             }
@@ -476,7 +545,7 @@ public class UpdatepackScreen extends Screen {
             @Override
             public void render(GuiGraphics graphics, int index, int top, int left, int width, int height,
                                int mouseX, int mouseY, boolean hovering, float partialTick) {
-                ModUpdateItem item = UpdateSession.item(this.fileName);
+                ModUpdateItem item = UpdateSession.item(this.path);
                 if (item == null) {
                     return;
                 }
@@ -486,16 +555,17 @@ public class UpdatepackScreen extends Screen {
                 this.actionButton.active = item.status().actionable();
 
                 int buttonX = left + width - ROW_BUTTON_WIDTH - 4;
-                Component versions = Component.literal(item.localVersion() + " \u2192 " + item.remoteVersion());
-                int versionsX = Math.max(left + 4, buttonX - 8 - font.width(versions));
-                int fileNameMaxWidth = Math.max(20, versionsX - (left + 4) - 8);
+                Component marker = (item.installed() ? MARKER_REPLACE : MARKER_NEW).copy()
+                        .append(" · " + formatSize(item.fileSize()));
+                int markerX = Math.max(left + 4, buttonX - 8 - font.width(marker));
+                int fileNameMaxWidth = Math.max(20, markerX - (left + 4) - 8);
 
                 graphics.drawString(font, font.plainSubstrByWidth(item.fileName(), fileNameMaxWidth),
                         left + 4, top + 4, TEXT_COLOR, false);
-                graphics.drawString(font, versions, versionsX, top + 4, SUBTLE_TEXT_COLOR, false);
+                graphics.drawString(font, marker, markerX, top + 4, SUBTLE_TEXT_COLOR, false);
 
                 DownloadProgress progress = item.status() == UpdateStatus.DOWNLOADING
-                        ? UpdateSession.progress(this.fileName)
+                        ? UpdateSession.progress(this.path)
                         : null;
                 if (progress != null) {
                     this.renderProgress(graphics, font, progress, left, top, width);
