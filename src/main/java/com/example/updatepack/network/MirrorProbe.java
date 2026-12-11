@@ -15,6 +15,7 @@ import javax.annotation.Nullable;
 
 import org.slf4j.Logger;
 
+import com.example.updatepack.util.ModVersion;
 import com.mojang.logging.LogUtils;
 
 /**
@@ -80,7 +81,7 @@ public final class MirrorProbe {
         try {
             request = HttpRequest.newBuilder(URI.create(mirror.apply(sampleUrl)))
                     .timeout(PROBE_TIMEOUT)
-                    .header("User-Agent", "Updatepack/1.0.0 (NeoForge 1.21.1)")
+                    .header("User-Agent", ModVersion.userAgent())
                     // Ask for a single byte: enough to prove the path works, cheap even on a proxy
                     // that ignores Range.
                     .header("Range", "bytes=0-0")

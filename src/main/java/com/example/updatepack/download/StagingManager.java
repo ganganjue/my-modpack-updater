@@ -35,6 +35,7 @@ import org.slf4j.Logger;
 
 import com.example.updatepack.network.GitHubMirror;
 import com.example.updatepack.util.Hashing;
+import com.example.updatepack.util.ModVersion;
 import com.mojang.logging.LogUtils;
 
 import net.neoforged.fml.loading.FMLPaths;
@@ -64,7 +65,7 @@ public final class StagingManager {
     private static final String OVERRIDES_DIR = "overrides/";
     private static final String CLIENT_OVERRIDES_DIR = "client-overrides/";
 
-    private static final String USER_AGENT = "Updatepack/1.0.0 (NeoForge 1.21.1)";
+    private static final String USER_AGENT = ModVersion.userAgent();
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     /** Generous: a single jar can be several megabytes on a slow line. */

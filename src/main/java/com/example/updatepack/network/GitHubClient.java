@@ -40,6 +40,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.example.updatepack.util.Hashing;
+import com.example.updatepack.util.ModVersion;
 import com.mojang.logging.LogUtils;
 
 /**
@@ -52,15 +53,16 @@ import com.mojang.logging.LogUtils;
  *
  * <p>Every entry whose client environment is not {@code unsupported} survives parsing, whatever
  * its folder: the screen groups them into mods, resource packs, shaders and configs. Entries with a
- * suspicious path, or without a SHA-512 and a download URL, are dropped because they cannot be
- * installed safely. Files stored in {@code overrides/} and {@code client-overrides/} are added
+ * suspicious path, without a SHA-512 and a download URL, or that the game itself owns
+ * ({@code options.txt}, {@code saves/}, …) are dropped because they cannot be installed safely. Files stored in {@code overrides/} and {@code client-overrides/} are added
  * afterwards as {@link PackSource#OVERRIDE} entries, so they show up in the same tabs.</p>
  */
 public final class GitHubClient {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     private static final String LATEST_RELEASE_URL = "https://api.github.com/repos/%s/%s/releases/latest";
-    private static final String USER_AGENT = "Updatepack/1.0.0 (NeoForge 1.21.1)";
+    /** Derived from the built version so it cannot drift from {@code gradle.properties}. */
+    private static final String USER_AGENT = ModVersion.userAgent();
     private static final String MRPACK_SUFFIX = ".mrpack";
     /** Entry read from the zip root. */
     private static final String INDEX_NAME = "modrinth.index.json";
@@ -366,6 +368,10 @@ public final class GitHubClient {
                 LOGGER.warn("Ignoring override with a suspicious path: {}", name);
                 continue;
             }
+            if (GameFiles.isOwnedByTheGame(relative)) {
+                LOGGER.debug("Ignoring game-owned override: {}", relative);
+                continue;
+            }
             String hash = hashOf(zip, entry);
             if (hash == null) {
                 continue;
@@ -413,11 +419,12 @@ public final class GitHubClient {
      * Keeps every entry that can be installed on a client, whatever folder it lives in.
      *
      * <p>Server-only entries ({@code env.client == "unsupported"}) are dropped, as are entries whose
-     * path could escape the game directory or that lack the hash/URL needed to verify and fetch
-     * them.</p>
+     * path could escape the game directory, files the game itself owns ({@link GameFiles}) and
+     * entries without the hash/URL needed to verify and fetch them.</p>
      */
     private static List<PackFile> keepClientEntries(List<PackFile> files) {
         List<PackFile> kept = new ArrayList<>();
+        int skippedGameOwned = 0;
         for (PackFile file : files) {
             if (file == null || file.path() == null || file.path().isBlank()) {
                 continue;
@@ -425,6 +432,12 @@ public final class GitHubClient {
             String safePath = file.path().replace('\\', '/');
             if (safePath.startsWith("/") || safePath.contains("..")) {
                 LOGGER.warn("Ignoring pack entry with a suspicious path: {}", file.path());
+                continue;
+            }
+            if (GameFiles.isOwnedByTheGame(safePath)) {
+                // options.txt, saves/, logs/… belong to the player; an update must not ship them.
+                LOGGER.debug("Ignoring game-owned file from the pack: {}", safePath);
+                skippedGameOwned++;
                 continue;
             }
             if (file.env() != null && !file.env().isClientSupported()) {
@@ -435,6 +448,10 @@ public final class GitHubClient {
                 continue;
             }
             kept.add(file);
+        }
+        if (skippedGameOwned > 0) {
+            LOGGER.info("Ignored {} game-owned file(s) from the pack (options.txt, saves/, logs/, ...)",
+                    skippedGameOwned);
         }
         return kept;
     }

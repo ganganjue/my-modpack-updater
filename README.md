@@ -2,6 +2,7 @@
 
 面向整合包作者的**自更新模组**：玩家在游戏内检查并下载整合包更新，重启后由早期服务自动完成替换。
 
+- 版本 **1.0.1**
 - Minecraft **1.21.1** / NeoForge **21.1.267**（仅客户端）
 - mod id `updatepack`
 - 更新来源：GitHub Release 里的 **`.mrpack`**（Modrinth 格式整合包）
@@ -30,11 +31,23 @@
 
 `.mrpack` 里没有单个模组的版本号，所以**判断依据是文件哈希**，界面显示“新增 / 替换 + 文件大小”，不显示版本号。
 
+### 默认排除的原版文件
+
+整合包的 `files[]` 或 `overrides/` 里偶尔会混入游戏自己的文件。这些一律忽略，不进列表也不下载：
+
+| 类型 | 清单 |
+| --- | --- |
+| 根目录文件 | `options.txt`、`optionsof.txt`、`optionsshaders.txt`、`servers.dat`、`servers.dat_old`、`usercache.json`、`usernamecache.json`、`realms_persistence.json`、`command_history.txt`、`hotbar.nbt`、`debug-profile.json`、`launcher_profiles.json`、`launcher_accounts.json` |
+| 目录 | `saves/`、`logs/`、`crash-reports/`、`screenshots/`、`backups/`、`downloads/`、`.mixin.out/` |
+
+判定只看**相对游戏目录的路径**、大小写不敏感。想强制分发这些文件，只能随整合包本体一起发，不能靠更新流程。
+
 ## 功能
 
 - **启动时检查一次**：主菜单「整合包更新」按钮下方显示 —— 发现 N 个模组更新 / 已下载 N 个，重启游戏生效 / 正在后台下载 / 所有模组已是最新 / 检查失败
 - **分类 Tab**：模组 / 资源包 / 光影 / 配置，四类都是真实数据；Tab 上显示该分类可更新条目数，「更新此分类」只作用于当前 Tab
 - **配置安全**：`config/` 等配置文件的旧版本是**复制**到备份目录（不是移走），替换失败也不会丢玩家的本地设置
+- **默认不碰原版文件**：`options.txt`、`servers.dat`、`saves/`、`logs/`、`screenshots/` 这类属于游戏或启动器的文件，即使出现在 `files[]` 或 `overrides/` 里也会被忽略，不会覆盖玩家的设置、按键与世界
 - **overrides 支持**：整合包里的 `overrides/`、`client-overrides/` 不需要出现在 `files[]`，会按同样规则暂存与应用（提取时优先取 `client-overrides/`）
 - **加载器检查**：读取整合包的 `dependencies.neoforge` 并与当前加载器比较，低于要求时在标题下方显示橙色提示，但**不禁用**更新
 - **索引缓存**：解析结果写入 `updatepack-pack-cache.json`，界面秒开；只有点「刷新」才重新请求
