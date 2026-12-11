@@ -32,7 +32,8 @@ import net.neoforged.neoforgespi.locating.IModFileCandidateLocator;
  *
  * <p>Besides mods it also applies resource packs, shaders and config files: every entry carries the
  * path it targets, so the service never has to guess. Config entries are backed up by copying, the
- * rest by moving.</p>
+ * rest by moving. Entries with {@code action: DELETE} remove their file instead of installing one,
+ * again by moving it into the backup folder.</p>
  *
  * <p>It is intentionally <b>not</b> a mod: no {@code @Mod}, no {@code neoforge.mods.toml}. Anything
  * that goes wrong is logged and swallowed - a broken update must never block the game from
@@ -48,6 +49,8 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
     private static final String MODS_DIR = "mods";
     private static final String STAGING_DIR = "modpack-update-staging";
     private static final String BACKUP_DIR = "modpack-update-backup";
+    /** Plan action that removes the local file instead of installing a staged one. */
+    private static final String ACTION_DELETE = "DELETE";
 
     /**
      * Runs after system locators (priority 1000, explicit paths) but before the default mods folder
@@ -167,6 +170,25 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                 return ApplyResult.DROPPED;
             }
 
+            Path backup = backupDir.resolve(relativePath).normalize();
+            if (!backup.startsWith(backupDir)) {
+                LOGGER.error("{} refusing backup path outside the backup directory: {}", TAG, entry);
+                return ApplyResult.DROPPED;
+            }
+
+            if (ACTION_DELETE.equalsIgnoreCase(entry.action())) {
+                // Requested from the update screen: move the file into the backup folder so it stays
+                // recoverable. Nothing is staged for this entry.
+                if (!Files.isRegularFile(target)) {
+                    LOGGER.info("{} nothing to delete at {}", TAG, relativePath);
+                    return ApplyResult.APPLIED;
+                }
+                Files.createDirectories(backup.getParent());
+                Files.move(target, backup, StandardCopyOption.REPLACE_EXISTING);
+                LOGGER.info("{} removed {} (kept as {})", TAG, relativePath, backup.getFileName());
+                return ApplyResult.APPLIED;
+            }
+
             // Staged files keep the pack layout; plans written before that change kept them flat,
             // so the bare file name is still accepted as a fallback.
             Path staged = stagingDir.resolve(relativePath).normalize();
@@ -181,12 +203,6 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                 // the entry can never be applied. Keeping it made the plan (and one warning per
                 // entry, every launch) permanent, which is what a stale plan used to look like.
                 LOGGER.debug("{} dropping {} because its staged file {} is gone", TAG, relativePath, staged);
-                return ApplyResult.DROPPED;
-            }
-
-            Path backup = backupDir.resolve(relativePath).normalize();
-            if (!backup.startsWith(backupDir)) {
-                LOGGER.error("{} refusing backup path outside the backup directory: {}", TAG, entry);
                 return ApplyResult.DROPPED;
             }
 
@@ -293,7 +309,7 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
                 }
                 entries.add(new Entry(oldFile, newFile, stringField(object, "path"),
                         stringField(object, "kind"), stringField(object, "source"),
-                        booleanField(object, "backupBeforeReplace")));
+                        booleanField(object, "backupBeforeReplace"), stringField(object, "action")));
             }
             return new UpdatePlan(tempMrpackPath, entries);
         } catch (IOException | RuntimeException e) {
@@ -397,12 +413,13 @@ public final class EarlyUpdateService implements IModFileCandidateLocator {
     }
 
     private record Entry(String oldFile, String newFile, String path, String kind, String source,
-                         boolean backupBeforeReplace) {
+                         boolean backupBeforeReplace, String action) {
         @Override
         public String toString() {
             String relative = this.path != null ? this.path : MODS_DIR + "/" + this.oldFile;
+            String action = this.action == null ? "REPLACE" : this.action;
             return relative + " <- " + this.newFile + " (" + (this.kind == null ? "?" : this.kind)
-                    + "/" + (this.source == null ? "REMOTE" : this.source) + ")";
+                    + "/" + (this.source == null ? "REMOTE" : this.source) + "/" + action + ")";
         }
     }
 

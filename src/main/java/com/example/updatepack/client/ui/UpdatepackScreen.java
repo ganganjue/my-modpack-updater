@@ -22,7 +22,10 @@ import com.example.updatepack.network.GitHubMirror;
 import com.example.updatepack.network.MirrorProbe;
 import com.example.updatepack.network.PackCategory;
 import com.example.updatepack.network.PackIndex;
+import com.example.updatepack.plan.PlanAction;
+import com.example.updatepack.plan.PlanEntry;
 import com.example.updatepack.plan.UpdatePlanStore;
+import com.example.updatepack.util.BlacklistStore;
 import com.example.updatepack.util.PackIndexCache;
 
 import net.minecraft.client.Minecraft;
@@ -30,6 +33,7 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.ContainerObjectSelectionList;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.screens.Screen;
@@ -67,6 +71,13 @@ public class UpdatepackScreen extends Screen {
     private static final Component SOURCE_CACHED_LONG = Component.translatable("gui.updatepack.source.cached_long");
     private static final Component MARKER_NEW = Component.translatable("gui.updatepack.marker.new");
     private static final Component MARKER_REPLACE = Component.translatable("gui.updatepack.marker.replace");
+    private static final Component BUTTON_BLACKLIST = Component.translatable("gui.updatepack.button.blacklist");
+    private static final Component BUTTON_UNBLACKLIST = Component.translatable("gui.updatepack.button.unblacklist");
+    private static final Component BUTTON_CANCEL_DELETE = Component.translatable("gui.updatepack.button.cancel_delete");
+    private static final Component DELETE_LABEL = Component.literal("\u00d7");
+    private static final Component DELETE_TOOLTIP = Component.translatable("gui.updatepack.button.delete.tooltip");
+    private static final Component PENDING_DELETE_HINT = Component.translatable("gui.updatepack.hint.pending_delete");
+    private static final Component IGNORED_HINT = Component.translatable("gui.updatepack.hint.ignored");
     private static final Component CONFIG_WARNING = Component.translatable("gui.updatepack.tab.config_warning");
     private static final String LOADER_WARNING_KEY = "gui.updatepack.warn.loader";
 
@@ -94,6 +105,10 @@ public class UpdatepackScreen extends Screen {
     private static final int ENTRY_HEIGHT = 36;
     private static final int ROW_MAX_WIDTH = 420;
     private static final int ROW_BUTTON_WIDTH = 90;
+    /** Ignore / restore / undo; one slot, three meanings depending on the row state. */
+    private static final int SIDE_BUTTON_WIDTH = 46;
+    /** The "x" that removes the local file; narrow on purpose, the tooltip explains it. */
+    private static final int DELETE_BUTTON_WIDTH = 22;
     private static final int BUTTON_HEIGHT = 20;
 
     private static final int TEXT_COLOR = 0xFFFFFFFF;
@@ -108,6 +123,7 @@ public class UpdatepackScreen extends Screen {
     private final StagingManager stagingManager = new StagingManager();
     private final UpdatePlanStore planStore = new UpdatePlanStore();
     private final PackIndexCache packCache = new PackIndexCache();
+    private final BlacklistStore blacklistStore = new BlacklistStore();
     private final Map<PackCategory, Button> tabButtons = new EnumMap<>(PackCategory.class);
     /** Rows per tab, rebuilt from the session; the lists never share storage. */
     private final Map<PackCategory, List<String>> grouped = new EnumMap<>(PackCategory.class);
@@ -406,6 +422,98 @@ public class UpdatepackScreen extends Screen {
     }
 
     /**
+     * The single secondary button does whatever the row currently needs: ignore it, put it back,
+     * or undo a queued removal.
+     */
+    void onSideAction(String path) {
+        ModUpdateItem item = UpdateSession.item(path);
+        if (item == null) {
+            return;
+        }
+        switch (item.status()) {
+            case BLACKLISTED -> this.setIgnored(item, false);
+            case PENDING_DELETE -> this.cancelDelete(item);
+            default -> this.setIgnored(item, true);
+        }
+    }
+
+    /** Adds or removes {@code item} from the ignore list and refreshes just that row. */
+    private void setIgnored(ModUpdateItem item, boolean ignored) {
+        this.runIo(() -> {
+            if (!ignored) {
+                this.blacklistStore.remove(item.path());
+                return;
+            }
+            this.blacklistStore.add(item.path(), item.fileName());
+            // An update that was already queued must not slip in after the player said "not this
+            // one": drop the plan entry and the staged copy for this path.
+            this.planStore.removeEntry(item.path());
+            this.deleteStagedCopy(item.path());
+        }, () -> this.refreshRow(item));
+    }
+
+    /** Removes a previously staged download for {@code path}, if any. */
+    private void deleteStagedCopy(String path) throws IOException {
+        Path staging = this.stagingManager.getStagingDir();
+        Path staged = staging.resolve(path.replace('\\', '/')).normalize();
+        if (staged.startsWith(staging)) {
+            Files.deleteIfExists(staged);
+        }
+    }
+
+    /**
+     * Queues a removal for the next launch.
+     *
+     * <p>{@code mods/} is never touched while the game runs, so this only writes a plan entry; the
+     * early service moves the file into the backup folder before the mods scan. Deleting is
+     * independent of the ignore list: if the pack still lists the file it shows up as a new
+     * install on the next check, and the player can ignore it then.</p>
+     */
+    void requestDelete(String path) {
+        ModUpdateItem item = UpdateSession.item(path);
+        if (item == null || !item.installed()) {
+            return;
+        }
+        this.runIo(() -> {
+            this.planStore.appendEntry(new PlanEntry(
+                    item.path(),
+                    item.fileName(),
+                    item.fileName(),
+                    item.category().planKind(),
+                    item.source(),
+                    item.category() == PackCategory.CONFIGS,
+                    PlanAction.DELETE));
+            // A copy downloaded earlier for this path must not linger in staging forever.
+            this.deleteStagedCopy(item.path());
+        }, () -> UpdateSession.putItem(item.withStatus(UpdateStatus.PENDING_DELETE, null)));
+    }
+
+    /** Drops the queued removal and restores the row to whatever it would be without it. */
+    private void cancelDelete(ModUpdateItem item) {
+        this.runIo(() -> this.planStore.removeDeletes(item.path()), () -> this.refreshRow(item));
+    }
+
+    /** Runs file work off the client thread, then {@code onDone} on it. Failures only get logged. */
+    private void runIo(IoAction action, Runnable onDone) {
+        CompletableFuture.runAsync(() -> {
+            try {
+                action.run();
+            } catch (IOException | RuntimeException e) {
+                Updatepack.LOGGER.warn("Could not update the ignore list or the plan", e);
+            }
+        }).thenRunAsync(onDone, Minecraft.getInstance());
+    }
+
+    private void refreshRow(ModUpdateItem item) {
+        UpdateCheck.recheckItem(item).thenAccept(UpdateSession::putItem);
+    }
+
+    /** File work that may fail; kept separate so the lambda does not need a checked catch. */
+    private interface IoAction {
+        void run() throws IOException;
+    }
+
+    /**
      * Measures GitHub mirrors once per check and keeps the fastest for downloads.
      *
      * <p>Mirrors only rewrite {@code https://github.com/...} URLs, so probing is skipped when the
@@ -543,6 +651,7 @@ public class UpdatepackScreen extends Screen {
         }
 
         int updatable = 0;
+        int ignored = 0;
         boolean downloading = false;
         boolean failed = false;
         boolean pendingRestart = false;
@@ -552,6 +661,7 @@ public class UpdatepackScreen extends Screen {
                 case FAILED -> failed = true;
                 case UPDATABLE -> updatable++;
                 case PENDING_RESTART -> pendingRestart = true;
+                case BLACKLISTED -> ignored++;
                 default -> {
                 }
             }
@@ -569,29 +679,33 @@ public class UpdatepackScreen extends Screen {
             return Component.translatable("gui.updatepack.summary.fetching_pack_percent",
                     String.valueOf(percent));
         }
+        Component summary;
         if (downloading) {
             DownloadTotals totals = UpdateSession.totals();
-            if (!totals.active()) {
-                return SUMMARY_DOWNLOADING;
-            }
             int percent = Math.min(100, (int) Math.floor(totals.fraction() * 100.0F));
-            if (totals.bytesPerSecond() <= 0.0) {
+            if (!totals.active()) {
+                summary = SUMMARY_DOWNLOADING;
+            } else if (totals.bytesPerSecond() <= 0.0) {
                 // Sizes are known before the first byte arrives; the speed word would only be a dash.
-                return Component.translatable("gui.updatepack.summary.total_percent", String.valueOf(percent));
+                summary = Component.translatable("gui.updatepack.summary.total_percent", String.valueOf(percent));
+            } else {
+                summary = Component.translatable(SUMMARY_TOTAL_KEY, String.valueOf(percent),
+                        formatSpeed(totals.bytesPerSecond()));
             }
-            return Component.translatable(SUMMARY_TOTAL_KEY, String.valueOf(percent),
-                    formatSpeed(totals.bytesPerSecond()));
+        } else if (failed) {
+            summary = SUMMARY_PARTIAL_FAILED;
+        } else if (pendingRestart && updatable == 0) {
+            summary = SUMMARY_ALL_PENDING;
+        } else if (updatable > 0) {
+            summary = Component.translatable("gui.updatepack.summary.updates_found", String.valueOf(updatable));
+        } else {
+            summary = SUMMARY_UP_TO_DATE;
         }
-        if (failed) {
-            return SUMMARY_PARTIAL_FAILED;
+        if (ignored <= 0) {
+            return summary;
         }
-        if (pendingRestart && updatable == 0) {
-            return SUMMARY_ALL_PENDING;
-        }
-        if (updatable > 0) {
-            return Component.translatable("gui.updatepack.summary.updates_found", String.valueOf(updatable));
-        }
-        return SUMMARY_UP_TO_DATE;
+        return summary.copy().append(Component.translatable(
+                "gui.updatepack.summary.blacklisted_suffix", String.valueOf(ignored)));
     }
 
     /** Shows how old the data is, and the GitHub source when mirrors actually apply. */
@@ -725,15 +839,44 @@ public class UpdatepackScreen extends Screen {
             private final UpdatepackScreen owner;
             private final String path;
             private final Button actionButton;
+            private final Button sideButton;
+            private final Button deleteButton;
 
             Entry(UpdatepackScreen owner, String path) {
                 this.owner = owner;
                 this.path = path;
-                this.actionButton = Button.builder(
-                                Component.empty(),
-                                button -> owner.startDownload(this.path))
+                this.actionButton = Button.builder(Component.empty(), button -> owner.startDownload(this.path))
                         .size(ROW_BUTTON_WIDTH, BUTTON_HEIGHT)
                         .build();
+                this.sideButton = Button.builder(Component.empty(), button -> owner.onSideAction(this.path))
+                        .size(SIDE_BUTTON_WIDTH, BUTTON_HEIGHT)
+                        .build();
+                this.deleteButton = Button.builder(DELETE_LABEL, button -> owner.requestDelete(this.path))
+                        .size(DELETE_BUTTON_WIDTH, BUTTON_HEIGHT)
+                        .build();
+                this.deleteButton.setTooltip(Tooltip.create(DELETE_TOOLTIP));
+            }
+
+            private static boolean sideVisible(ModUpdateItem item) {
+                return item != null && item.status() != UpdateStatus.DOWNLOADING;
+            }
+
+            private static boolean deleteVisible(ModUpdateItem item) {
+                if (item == null || !item.installed()) {
+                    return false;
+                }
+                return switch (item.status()) {
+                    case DOWNLOADING, PENDING_RESTART, PENDING_DELETE -> false;
+                    default -> true;
+                };
+            }
+
+            private static Component sideLabel(ModUpdateItem item) {
+                return switch (item.status()) {
+                    case BLACKLISTED -> BUTTON_UNBLACKLIST;
+                    case PENDING_DELETE -> BUTTON_CANCEL_DELETE;
+                    default -> BUTTON_BLACKLIST;
+                };
             }
 
             @Override
@@ -745,32 +888,59 @@ public class UpdatepackScreen extends Screen {
                 }
                 Font font = Minecraft.getInstance().font;
 
-                this.actionButton.setMessage(item.status().label());
-                this.actionButton.active = item.status().actionable();
+                boolean showSide = sideVisible(item);
+                boolean showDelete = deleteVisible(item);
 
-                int buttonX = left + width - ROW_BUTTON_WIDTH - 4;
+                // Buttons are laid out from the right edge so the row degrades by dropping text
+                // (marker, then speed) instead of overlapping them.
+                int cursor = left + width - 4;
+                int deleteX = 0;
+                if (showDelete) {
+                    deleteX = cursor - DELETE_BUTTON_WIDTH;
+                    cursor = deleteX - 4;
+                }
+                int sideX = 0;
+                if (showSide) {
+                    sideX = cursor - SIDE_BUTTON_WIDTH;
+                    cursor = sideX - 4;
+                }
+                int buttonX = cursor - ROW_BUTTON_WIDTH;
+                int textRight = buttonX - 8;
+
                 DownloadProgress progress = item.status() == UpdateStatus.DOWNLOADING
                         ? UpdateSession.progress(this.path)
                         : null;
-                // The live speed of this file sits right before the button, so a row can be read
-                // without glancing at the progress line below it.
+                // The live speed of this file sits between the name and the buttons, so a row can be
+                // read without glancing at the progress line below it.
                 String speed = progress == null ? null : formatSpeed(progress.bytesPerSecond());
-
                 Component marker = (item.installed() ? MARKER_REPLACE : MARKER_NEW).copy()
                         .append(" · " + formatSize(item.fileSize()));
-                int rightEdge = buttonX - 8;
-                int speedWidth = speed == null ? 0 : font.width(speed);
-                int speedX = rightEdge - speedWidth;
-                int markerX = Math.max(left + 4,
-                        speedX - (speed == null ? 0 : 10) - font.width(marker));
-                int fileNameMaxWidth = Math.max(20, markerX - (left + 4) - 8);
+
+                int textWidth = textRight - (left + 4);
+                boolean showSpeed = speed != null && textWidth >= 160;
+                boolean showMarker = textWidth - (showSpeed ? font.width(speed) + 10 : 0) >= 80;
+
+                int textEdge = textRight;
+                int speedX = 0;
+                if (showSpeed) {
+                    speedX = textEdge - font.width(speed);
+                    textEdge = speedX - 10;
+                }
+                int markerX = textEdge;
+                if (showMarker) {
+                    textEdge -= font.width(marker);
+                }
+                int fileNameMaxWidth = Math.max(20, textEdge - (left + 4) - 8);
 
                 String fileName = font.plainSubstrByWidth(item.fileName(), fileNameMaxWidth);
                 graphics.drawString(font, fileName, left + 4, top + 4, TEXT_COLOR, false);
-                graphics.drawString(font, marker, markerX, top + 4, SUBTLE_TEXT_COLOR, false);
-                if (speed != null) {
+                if (showMarker) {
+                    graphics.drawString(font, marker, markerX, top + 4, SUBTLE_TEXT_COLOR, false);
+                }
+                if (showSpeed) {
                     graphics.drawString(font, speed, speedX, top + 4, SPEED_TEXT_COLOR, false);
                 }
+
                 if (progress != null) {
                     this.renderProgress(graphics, font, progress, left, top, width);
                 } else {
@@ -782,12 +952,27 @@ public class UpdatepackScreen extends Screen {
                     }
                 }
 
+                int buttonY = top + (height - BUTTON_HEIGHT) / 2;
+                this.actionButton.setMessage(item.status().label());
+                this.actionButton.active = item.status().actionable();
                 this.actionButton.setX(buttonX);
-                this.actionButton.setY(top + (height - BUTTON_HEIGHT) / 2);
+                this.actionButton.setY(buttonY);
                 this.actionButton.render(graphics, mouseX, mouseY, partialTick);
+
+                if (showSide) {
+                    this.sideButton.setMessage(sideLabel(item));
+                    this.sideButton.setX(sideX);
+                    this.sideButton.setY(buttonY);
+                    this.sideButton.render(graphics, mouseX, mouseY, partialTick);
+                }
+                if (showDelete) {
+                    this.deleteButton.setX(deleteX);
+                    this.deleteButton.setY(buttonY);
+                    this.deleteButton.render(graphics, mouseX, mouseY, partialTick);
+                }
             }
 
-            /** Thin bar on the left, "下载中 42% · 1.2 MB/s" on the right. */
+            /** Thin bar on the left, "下载中 42%" on the right. */
             private void renderProgress(GuiGraphics graphics, Font font, DownloadProgress progress,
                                         int left, int top, int width) {
                 int percent = Math.min(100, (int) Math.floor(progress.fraction() * 100.0F));
@@ -818,27 +1003,45 @@ public class UpdatepackScreen extends Screen {
 
             @Nullable
             private Component secondLine(ModUpdateItem item) {
-                if (item.status() == UpdateStatus.PENDING_RESTART) {
-                    return PENDING_HINT;
-                }
-                if (item.status() == UpdateStatus.FAILED && item.errorMsg() != null && !item.errorMsg().isEmpty()) {
-                    return errorText(item.errorMsg());
-                }
-                return null;
+                return switch (item.status()) {
+                    case PENDING_RESTART -> PENDING_HINT;
+                    case PENDING_DELETE -> PENDING_DELETE_HINT;
+                    case BLACKLISTED -> IGNORED_HINT;
+                    case FAILED -> item.errorMsg() == null || item.errorMsg().isEmpty()
+                            ? null
+                            : errorText(item.errorMsg());
+                    default -> null;
+                };
             }
 
             private int secondLineColor(ModUpdateItem item) {
-                return item.status() == UpdateStatus.FAILED ? ERROR_TEXT_COLOR : SUBTLE_TEXT_COLOR;
+                return switch (item.status()) {
+                    case FAILED -> ERROR_TEXT_COLOR;
+                    case BLACKLISTED -> WARNING_TEXT_COLOR;
+                    default -> SUBTLE_TEXT_COLOR;
+                };
+            }
+
+            private List<Button> visibleButtons(ModUpdateItem item) {
+                List<Button> buttons = new ArrayList<>(3);
+                buttons.add(this.actionButton);
+                if (sideVisible(item)) {
+                    buttons.add(this.sideButton);
+                }
+                if (deleteVisible(item)) {
+                    buttons.add(this.deleteButton);
+                }
+                return buttons;
             }
 
             @Override
             public List<? extends GuiEventListener> children() {
-                return List.of(this.actionButton);
+                return this.visibleButtons(UpdateSession.item(this.path));
             }
 
             @Override
             public List<? extends NarratableEntry> narratables() {
-                return List.of(this.actionButton);
+                return this.visibleButtons(UpdateSession.item(this.path));
             }
         }
     }

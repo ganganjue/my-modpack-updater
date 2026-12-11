@@ -2,7 +2,7 @@
 
 面向整合包作者的**自更新模组**：玩家在游戏内检查并下载整合包更新，重启后由早期服务自动完成替换。
 
-- 版本 **1.0.1**
+- 版本 **1.1.0**
 - Minecraft **1.21.1** / NeoForge **21.1.267**（仅客户端）
 - mod id `updatepack`
 - 更新来源：GitHub Release 里的 **`.mrpack`**（Modrinth 格式整合包）
@@ -47,6 +47,8 @@
 - **启动时检查一次**：主菜单「整合包更新」按钮下方显示 —— 发现 N 个模组更新 / 已下载 N 个，重启游戏生效 / 正在后台下载 / 所有模组已是最新 / 检查失败
 - **分类 Tab**：模组 / 资源包 / 光影 / 配置，四类都是真实数据；Tab 上显示该分类可更新条目数，「更新此分类」只作用于当前 Tab
 - **配置安全**：`config/` 等配置文件的旧版本是**复制**到备份目录（不是移走），替换失败也不会丢玩家的本地设置
+- **屏蔽更新**：每行可「屏蔽」，屏蔽项不下载、不计数、不参与批量；屏蔽列表存在游戏目录，随时可「恢复」
+- **删除本地文件**：每行右侧的 `×` 把该文件排入 plan，下次启动移到备份目录（可回滚）
 - **默认不碰原版文件**：`options.txt`、`servers.dat`、`saves/`、`logs/`、`screenshots/` 这类属于游戏或启动器的文件，即使出现在 `files[]` 或 `overrides/` 里也会被忽略，不会覆盖玩家的设置、按键与世界
 - **overrides 支持**：整合包里的 `overrides/`、`client-overrides/` 不需要出现在 `files[]`，会按同样规则暂存与应用（提取时优先取 `client-overrides/`）
 - **加载器检查**：读取整合包的 `dependencies.neoforge` 并与当前加载器比较，低于要求时在标题下方显示橙色提示，但**不禁用**更新
@@ -143,6 +145,7 @@ gh release create v1.0.0 ./pack.mrpack \
 | 路径 | 说明 |
 | --- | --- |
 | `updatepack-pack-cache.json` | 上次成功解析的包索引 + 时间戳（换仓库后自动失效，不保存临时包路径） |
+| `updatepack-blacklist.json` | 屏蔽列表：`{ "entries": [ { "path": "mods/xxx.jar", "fileName": "…", "addedAt": 1797… } ] }` |
 | `modpack-update-staging/` | 已下载待应用的文件，按包的目录结构存放（`mods/…`、`config/…`）；全部应用后连同空目录一起删除 |
 | `modpack-update-backup/` | 被替换掉的旧文件，同样保留目录结构，可手工回滚 |
 | `update-plan.json` | 待应用的替换计划，早期服务读完即删 |
@@ -156,7 +159,8 @@ gh release create v1.0.0 ./pack.mrpack \
   "newFile": "foo.toml",
   "kind": "CONFIG",
   "source": "OVERRIDE",
-  "backupBeforeReplace": true
+  "backupBeforeReplace": true,
+  "action": "REPLACE"
 }
 ```
 
@@ -164,12 +168,21 @@ gh release create v1.0.0 ./pack.mrpack \
 - `kind`：`MOD` / `RESOURCE_PACK` / `SHADER` / `CONFIG`
 - `source`：`REMOTE`（从网上下载）或 `OVERRIDE`（从 `.mrpack` 里解出）；缺省视为 `REMOTE`
 - `backupBeforeReplace`：`true` 表示先**复制**旧文件到备份再覆盖（配置类），`false` 表示先**移动**旧文件（模组 / 资源包 / 光影）
+- `action`：`REPLACE`（放入暂存文件）或 `DELETE`（把本地文件移进备份目录，不需要暂存文件）；缺省视为 `REPLACE`，旧 plan 照常可用
 
 顶层可选 `tempMrpackPath`：本次更新用到的临时 `.mrpack` 绝对路径。早期服务在全部条目应用成功后删除它；只有文件名形如 `updatepack-*.mrpack` 且确实位于系统临时目录时才会删除，避免被恶意 plan 利用。
 
 条目对应的 staging 文件如果不存在（被手工删除、或来自更早版本遗留的旧 plan），该条目会被**丢弃**并汇总一条 warn：plan 只在文件暂存成功后才写入，文件不在就意味着永远无法应用，留着只会让 plan 和它的告警永久存在。
 
 下载用到的临时 `.mrpack` 放在系统临时目录，关闭更新界面时删除。
+
+## 屏蔽与删除
+
+**屏蔽**（`屏蔽` / `恢复`）写入 `updatepack-blacklist.json`，立即生效：该行显示「已屏蔽」，不下载、不计入主菜单与 toast 的更新数、不参与「更新此分类」。匹配键是**包内路径**（`mods/xxx.jar`、`config/foo.toml`）——mrpack 的 `files[]` 没有 modId，所以如果整合包把文件改名，旧条目就匹配不上了。
+
+**删除**（行右侧的 `×`）只是把该文件排入 `update-plan.json`（`action: DELETE`），下次启动由早期服务移到 `modpack-update-backup/<原路径>`，可手工回滚。它在游戏运行期不动 `mods/`，和更新走同一套机制。
+
+删除**不会自动屏蔽**：如果整合包仍然列着这个文件，下一次检查它会显示为「新增」，一点就又装回来。不想要它就再点「屏蔽」。
 
 ## 从旧版本升级
 

@@ -16,7 +16,8 @@ import com.example.updatepack.network.PackSource;
  *   "newFile": "foo.toml",
  *   "kind": "CONFIG",
  *   "source": "OVERRIDE",
- *   "backupBeforeReplace": true
+ *   "backupBeforeReplace": true,
+ *   "action": "REPLACE"
  * }
  * }</pre>
  *
@@ -32,9 +33,14 @@ import com.example.updatepack.network.PackSource;
  * @param backupBeforeReplace when {@code true} the local file is <em>copied</em> to the backup folder
  *                            and stays in place until the replacement succeeds; when {@code false}
  *                            it is moved away first
+ * @param action              {@link PlanAction#REPLACE} to install a staged file, {@link
+ *                            PlanAction#DELETE} to remove the local file; {@code null} means
+ *                            {@code REPLACE}, which keeps plans written before this field existed
+ *                            valid
  */
 public record PlanEntry(String path, String oldFile, String newFile, @Nullable String kind,
-                        @Nullable PackSource source, boolean backupBeforeReplace) {
+                        @Nullable PackSource source, boolean backupBeforeReplace,
+                        @Nullable PlanAction action) {
 
     public PlanEntry {
         if (oldFile == null || oldFile.isBlank() || newFile == null || newFile.isBlank()) {
@@ -48,6 +54,18 @@ public record PlanEntry(String path, String oldFile, String newFile, @Nullable S
             kind = null;
         }
         source = source == null ? PackSource.REMOTE : source;
+        action = action == null ? PlanAction.REPLACE : action;
+    }
+
+    /** Shape without an explicit action; every entry written before {@code action} existed. */
+    public PlanEntry(String path, String oldFile, String newFile, @Nullable String kind,
+                     @Nullable PackSource source, boolean backupBeforeReplace) {
+        this(path, oldFile, newFile, kind, source, backupBeforeReplace, PlanAction.REPLACE);
+    }
+
+    /** @return {@code true} when this entry removes the local file instead of installing one. */
+    public boolean deletes() {
+        return this.action == PlanAction.DELETE;
     }
 
     private static String normalize(String path) {

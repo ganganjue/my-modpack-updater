@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -19,6 +20,7 @@ import com.example.updatepack.network.PackCategory;
 import com.example.updatepack.network.PackFile;
 import com.example.updatepack.network.PackIndex;
 import com.example.updatepack.plan.UpdatePlanStore;
+import com.example.updatepack.util.BlacklistStore;
 import com.example.updatepack.util.Hashing;
 import com.example.updatepack.util.LoaderVersion;
 import com.example.updatepack.util.PackIndexCache;
@@ -36,7 +38,9 @@ import net.neoforged.fml.loading.FMLPaths;
  * player sees whether anything needs updating without opening anything. The parsed index is cached
  * on disk as well, so the screen can paint instantly even before this check completes.</p>
  *
- * <p>Comparison is by SHA-512: a pack entry is up to date when the local jar has the same hash.</p>
+ * <p>Comparison is by SHA-512: a pack entry is up to date when the local jar has the same hash.
+ * Entries listed in {@link BlacklistStore} keep their local file untouched and are shown as
+ * ignored rather than as updates.</p>
  */
 public final class UpdateCheck {
     // Configure the modpack repository here before distributing the mod.
@@ -227,6 +231,8 @@ public final class UpdateCheck {
      */
     public static List<ModUpdateItem> buildItems(PackIndex index) {
         Path gameDir = FMLPaths.GAMEDIR.get();
+        // Read once: the list is small and every row asks about it.
+        Set<String> ignored = new BlacklistStore().paths();
         List<ModUpdateItem> items = new ArrayList<>(index.files().size());
         for (PackFile file : index.files()) {
             String fileName = file.fileName();
@@ -239,6 +245,8 @@ public final class UpdateCheck {
             }
             boolean installed = Files.isRegularFile(local);
             boolean upToDate = installed && matches(local, file.sha512(), file.fileSize());
+            UpdateStatus status = ignored.contains(file.path()) ? UpdateStatus.BLACKLISTED
+                    : (upToDate ? UpdateStatus.UP_TO_DATE : UpdateStatus.UPDATABLE);
             items.add(new ModUpdateItem(
                     file.path(),
                     fileName,
@@ -248,10 +256,45 @@ public final class UpdateCheck {
                     file.downloads(),
                     file.fileSize(),
                     installed,
-                    upToDate ? UpdateStatus.UP_TO_DATE : UpdateStatus.UPDATABLE,
+                    status,
                     null));
         }
         return List.copyOf(items);
+    }
+
+    /**
+     * Recomputes a single row, off the client thread.
+     *
+     * <p>Used after ignoring, restoring or undoing a removal: the row has to go back to the correct
+     * state (up to date / updatable / ignored) without re-downloading the whole pack, and hashing a
+     * multi-megabyte jar must not happen on the render thread.</p>
+     *
+     * @return a future completing on the client thread with the refreshed row
+     */
+    public static CompletableFuture<ModUpdateItem> recheckItem(ModUpdateItem item) {
+        return CompletableFuture.supplyAsync(() -> recompute(item))
+                .thenApplyAsync(refreshed -> refreshed, Minecraft.getInstance());
+    }
+
+    /**
+     * Blocking half of {@link #recheckItem}; no client classes involved so it can be exercised on
+     * its own.
+     *
+     * @return the row as it would look after a fresh check, honouring the ignore list
+     */
+    static ModUpdateItem recompute(ModUpdateItem item) {
+        Path gameDir = FMLPaths.GAMEDIR.get();
+        Path local = gameDir.resolve(item.path().replace('\\', '/')).normalize();
+        boolean installed = local.startsWith(gameDir) && Files.isRegularFile(local);
+        boolean upToDate = installed && matches(local, item.sha512(), item.fileSize());
+        UpdateStatus status;
+        if (new BlacklistStore().contains(item.path())) {
+            status = UpdateStatus.BLACKLISTED;
+        } else {
+            status = upToDate ? UpdateStatus.UP_TO_DATE : UpdateStatus.UPDATABLE;
+        }
+        return new ModUpdateItem(item.path(), item.fileName(), item.category(), item.source(),
+                item.sha512(), item.downloads(), item.fileSize(), installed, status, null);
     }
 
     private static boolean matches(Path local, String expectedSha512, long expectedSize) {

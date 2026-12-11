@@ -63,8 +63,12 @@ public final class UpdateSession {
             for (ModUpdateItem base : baseItems) {
                 paths.add(base.path());
                 ModUpdateItem existing = ITEMS.get(base.path());
+                // Ignored rows are recomputed on every check, so a fresh result may replace them
+                // (that is how removing something from the blacklist shows up). Everything else
+                // that is not a plain comparison result carries state worth keeping.
                 if (existing != null && existing.status() != UpdateStatus.UPDATABLE
-                        && existing.status() != UpdateStatus.UP_TO_DATE) {
+                        && existing.status() != UpdateStatus.UP_TO_DATE
+                        && existing.status() != UpdateStatus.BLACKLISTED) {
                     continue;
                 }
                 ITEMS.put(base.path(), base);

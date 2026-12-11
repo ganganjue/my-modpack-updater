@@ -46,5 +46,14 @@
   "gui.updatepack.summary.total": "正在下载更新… %s%% · %s",
   "gui.updatepack.summary.total_percent": "正在下载更新… %s%%",
   "gui.updatepack.summary.fetching_pack": "正在下载整合包… %s%% · %s",
-  "gui.updatepack.summary.fetching_pack_percent": "正在下载整合包… %s%%"
+  "gui.updatepack.summary.fetching_pack_percent": "正在下载整合包… %s%%",
+  "gui.updatepack.button.blacklisted": "已屏蔽",
+  "gui.updatepack.button.pending_delete": "待删除",
+  "gui.updatepack.button.blacklist": "屏蔽",
+  "gui.updatepack.button.unblacklist": "恢复",
+  "gui.updatepack.button.cancel_delete": "撤销",
+  "gui.updatepack.button.delete.tooltip": "删除本地文件（移到备份，重启后生效）",
+  "gui.updatepack.hint.pending_delete": "重启游戏后从 mods 移除",
+  "gui.updatepack.hint.ignored": "已屏蔽，不会下载或更新",
+  "gui.updatepack.summary.blacklisted_suffix": " · 已屏蔽 %s"
 }

@@ -93,6 +93,37 @@ public final class UpdatePlanStore {
         this.write(new UpdatePlan(tempMrpack.toAbsolutePath().toString(), current.entries()));
     }
 
+    /**
+     * Drops every pending entry for {@code path}, whatever its action.
+     *
+     * <p>Used when a row is ignored after it was already queued: "do not update this" has to win
+     * over a download that finished a moment earlier, otherwise the file changes on the next launch
+     * while the screen says it is ignored.</p>
+     */
+    public synchronized void removeEntry(String path) throws IOException {
+        UpdatePlan current = this.read();
+        List<PlanEntry> kept = new ArrayList<>(current.entries());
+        if (!kept.removeIf(entry -> entry.path().equals(path))) {
+            return;
+        }
+        this.write(new UpdatePlan(current.tempMrpackPath(), kept));
+    }
+
+    /**
+     * Drops any pending {@link PlanAction#DELETE} for {@code path}, used by the "undo" button.
+     *
+     * <p>Replacement entries for the same path are left alone: undoing a removal must not throw
+     * away an update the player already downloaded.</p>
+     */
+    public synchronized void removeDeletes(String path) throws IOException {
+        UpdatePlan current = this.read();
+        List<PlanEntry> kept = new ArrayList<>(current.entries());
+        if (!kept.removeIf(entry -> entry.deletes() && entry.path().equals(path))) {
+            return;
+        }
+        this.write(new UpdatePlan(current.tempMrpackPath(), kept));
+    }
+
     /** @return the pack archive referenced by the stored plan, or {@code null}. */
     @Nullable
     public String tempMrpackPath() {

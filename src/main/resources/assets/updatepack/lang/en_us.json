@@ -46,5 +46,14 @@
   "gui.updatepack.summary.total": "Downloading updates… %s%% · %s",
   "gui.updatepack.summary.total_percent": "Downloading updates… %s%%",
   "gui.updatepack.summary.fetching_pack": "Downloading pack… %s%% · %s",
-  "gui.updatepack.summary.fetching_pack_percent": "Downloading pack… %s%%"
+  "gui.updatepack.summary.fetching_pack_percent": "Downloading pack… %s%%",
+  "gui.updatepack.button.blacklisted": "Ignored",
+  "gui.updatepack.button.pending_delete": "Removal queued",
+  "gui.updatepack.button.blacklist": "Ignore",
+  "gui.updatepack.button.unblacklist": "Restore",
+  "gui.updatepack.button.cancel_delete": "Undo",
+  "gui.updatepack.button.delete.tooltip": "Remove the local file (moved to the backup folder, applied after restart)",
+  "gui.updatepack.hint.pending_delete": "Removed from mods/ after a restart",
+  "gui.updatepack.hint.ignored": "Ignored: never downloaded or updated",
+  "gui.updatepack.summary.blacklisted_suffix": " · %s ignored"
 }
