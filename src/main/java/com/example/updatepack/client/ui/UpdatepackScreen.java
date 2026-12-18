@@ -19,7 +19,7 @@ import com.example.updatepack.download.DownloadProgress;
 import com.example.updatepack.download.DownloadTotals;
 import com.example.updatepack.download.StagingManager;
 import com.example.updatepack.network.GitHubMirror;
-import com.example.updatepack.network.MirrorProbe;
+import com.example.updatepack.network.MirrorSelector;
 import com.example.updatepack.network.PackCategory;
 import com.example.updatepack.network.PackIndex;
 import com.example.updatepack.plan.PlanAction;
@@ -133,19 +133,15 @@ public class UpdatepackScreen extends Screen {
     private boolean started;
     private boolean refreshing;
     private boolean fetchFailed;
-    private boolean probing;
     /** Epoch millis of the fetch the currently displayed rows came from; null when unknown. */
     @Nullable
     private Long fetchedAt;
     /** Set when the pack needs a newer NeoForge than the running one; never blocks updating. */
     @Nullable
     private Component loaderWarning;
-    /** First download URL of the pack, used as the speed probe target. */
+    /** First download URL of the pack; the footer only mentions mirrors when it is GitHub-hosted. */
     @Nullable
     private String probeTargetUrl;
-    private GitHubMirror selectedMirror = GitHubMirror.DIRECT;
-    @Nullable
-    private MirrorProbe.Result selectedResult;
     /** Rows currently in the list widget, so it is only rebuilt when the visible set changes. */
     @Nullable
     private List<String> renderedPaths;
@@ -312,6 +308,8 @@ public class UpdatepackScreen extends Screen {
         }
         this.started = true;
 
+        // Started from client setup already; repeating it is free and covers a missed hook.
+        MirrorSelector.warmUp(UpdateCheck.OWNER, UpdateCheck.REPO);
         PackIndexCache.Snapshot snapshot = this.packCache.load(UpdateCheck.OWNER, UpdateCheck.REPO);
         if (snapshot != null && snapshot.index() != null) {
             this.fetchedAt = snapshot.fetchedAt();
@@ -322,6 +320,7 @@ public class UpdatepackScreen extends Screen {
 
     /** Builds rows from a cached index off the client thread, then merges them into the session. */
     private void adoptCached(PackIndex index) {
+        this.probeTargetUrl = firstDownloadUrl(index);
         CompletableFuture.supplyAsync(() -> UpdateCheck.buildItems(index))
                 .thenAcceptAsync(UpdateSession::merge, Minecraft.getInstance());
     }
@@ -357,7 +356,6 @@ public class UpdatepackScreen extends Screen {
         UpdateSession.queue().setTempMrpack(result.index().tempMrpack());
         UpdateSession.merge(result.items());
         this.probeTargetUrl = firstDownloadUrl(result.index());
-        this.probeMirrors();
     }
 
     @Nullable
@@ -514,32 +512,15 @@ public class UpdatepackScreen extends Screen {
     }
 
     /**
-     * Measures GitHub mirrors once per check and keeps the fastest for downloads.
+     * Hands the source measured at start-up to the download queue.
      *
-     * <p>Mirrors only rewrite {@code https://github.com/...} URLs, so probing is skipped when the
-     * pack points somewhere else (e.g. the Modrinth CDN). There is no button for this: the result
-     * only affects downloads, and the chosen source is shown in the footer.</p>
+     * <p>Called every frame: the probe finishes on its own thread after client setup, so the queue
+     * must pick the result up whenever it lands, not only when the screen opens. The queue field is
+     * a volatile reference, so re-setting it is free.</p>
      */
-    private void probeMirrors() {
-        String target = this.probeTargetUrl;
-        if (target == null || !target.startsWith("https://github.com/") || this.probing) {
-            return;
-        }
-        this.probing = true;
-        MirrorProbe.probeAll(GitHubMirror.DEFAULTS, target).thenAcceptAsync(results -> {
-            this.probing = false;
-            MirrorProbe.Result best = MirrorProbe.fastest(results);
-            if (best == null) {
-                this.selectedMirror = GitHubMirror.DIRECT;
-                this.selectedResult = null;
-                Updatepack.LOGGER.warn("No GitHub source answered the speed probe; staying on the direct connection");
-            } else {
-                this.selectedMirror = best.mirror();
-                this.selectedResult = best;
-                Updatepack.LOGGER.info("Fastest GitHub source: {} ({} ms)", best.mirror().label(), best.millis());
-            }
-            UpdateSession.queue().setMirror(this.selectedMirror);
-        }, Minecraft.getInstance());
+    private void syncMirror() {
+        MirrorSelector.Choice choice = MirrorSelector.current();
+        UpdateSession.queue().setMirror(choice == null ? GitHubMirror.DIRECT : choice.mirror());
     }
 
     /* ------------------------------------------------------------------ view state */
@@ -599,6 +580,7 @@ public class UpdatepackScreen extends Screen {
 
     /** Keeps the list, the tabs and the footer buttons in step with the session. */
     private void syncWidgetState() {
+        this.syncMirror();
         this.regroup();
         List<String> paths = this.visiblePaths();
         if (this.renderedPaths == null || !this.renderedPaths.equals(paths)) {
@@ -708,22 +690,24 @@ public class UpdatepackScreen extends Screen {
                 "gui.updatepack.summary.blacklisted_suffix", String.valueOf(ignored)));
     }
 
-    /** Shows how old the data is, and the GitHub source when mirrors actually apply. */
+    /** Shows how old the data is, and which GitHub source downloads use when mirrors apply. */
     private void renderSourceLine(GuiGraphics graphics) {
+        MirrorSelector.Choice choice = MirrorSelector.current();
         Component line;
-        if (this.probing) {
-            line = MIRROR_PROBING;
-        } else if (!this.mirrorsApplicable()) {
+        if (!this.mirrorsApplicable()) {
             line = this.freshnessText();
             if (line == null) {
                 return;
             }
+        } else if (choice == null) {
+            // The start-up probe is still running; it fills this line in on its own.
+            line = MIRROR_PROBING;
         } else {
-            String millis = this.selectedResult == null ? "-" : String.valueOf(this.selectedResult.millis());
+            String millis = choice.millis() <= 0L ? "-" : String.valueOf(choice.millis());
             Component freshness = this.freshnessText();
             line = freshness == null
-                    ? Component.translatable("gui.updatepack.source.line_plain", this.selectedMirror.label(), millis)
-                    : Component.translatable("gui.updatepack.source.line", freshness, this.selectedMirror.label(), millis);
+                    ? Component.translatable("gui.updatepack.source.line_plain", choice.mirror().label(), millis)
+                    : Component.translatable("gui.updatepack.source.line", freshness, choice.mirror().label(), millis);
         }
         int left = 72;
         int right = this.refreshButton == null ? this.width - 8 : this.refreshButton.getX() - 12;

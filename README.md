@@ -21,7 +21,7 @@
 
 ## 工作原理
 
-1. 启动时请求 `https://api.github.com/repos/{owner}/{repo}/releases/latest`，取第一个 `*.mrpack` asset，下载到临时文件（几 MB 的包体会自动选最快的 GitHub 镜像，界面顶部显示包的下载百分比与速度）
+1. 加载模组时（`FMLClientSetupEvent`）先解析最新 release 的 `*.mrpack` asset 地址，用它给直连与两个 GitHub 镜像测一次速，结果记住 30 分钟；随后请求 `https://api.github.com/repos/{owner}/{repo}/releases/latest`，取第一个 `*.mrpack` asset 下载到临时文件（直接走测出来的源，界面顶部显示包的下载百分比与速度）
 2. 用 `ZipInputStream` 读取包内的 `modrinth.index.json`，保留**所有** `env.client != "unsupported"` 的条目；再用 `ZipFile` 扫描包内的 `overrides/` 与 `client-overrides/`，把它们作为「随包文件」一并纳入，最后按路径分成模组 / 资源包 / 光影 / 配置四类
    - 去重优先级：`files[]` > `client-overrides/` > `overrides/`
    - 同目录同名文件，`client-overrides/` 的内容胜出
@@ -56,7 +56,7 @@
 - **多连接下载**：单个文件 ≥ 512 KB 时拆成最多 4 个 HTTP Range 分块并行拉取，最多 3 个文件同时下载；服务器不支持 Range 会自动回退单连接
 - **总进度与分项速度**：标题下方有一条整批进度条与 `正在下载更新… 45% · 3.4 MB/s`（所有在传文件的速度之和）；每行右侧显示该文件自己的实时速度，行内进度条显示该文件的百分比；**关掉界面不会中断下载**，直到游戏退出
 - **完整性校验**：每个文件下载后比对 SHA-512，不一致直接判失败，不会安装
-- **镜像自动测速**：整合包本体下载前会先探测直连与 3 个 GitHub 镜像，用最快的那个拉包；单文件下载同样会选源（只对 `github.com` 地址生效，Modrinth CDN 直连）。界面没有单独按钮，底部信息行会显示当前下载源
+- **镜像自动测速**：进游戏加载模组时就在后台测好，探测直连与 `gh-proxy.com`、`gh-proxy.org` 三个源（每个只请求真实 asset 的前两个字节，4 秒超时，并行），用最快的那个拉包与下载 `github.com` 上的文件；结果缓存 30 分钟，点「刷新」不会重新测。测试目标就是这次要下载的 asset URL，所以测出来的速度有参考价值；Modrinth CDN 等非 `github.com` 地址始终直连。界面没有单独按钮，测速没完成时底部显示「测速中...」，完成后显示「下载源：gh-proxy.org · 132 ms」
 - **包体进度**：整合包本体下载时顶部显示「正在下载整合包… 45% · 1.2 MB/s」，不会在几 MB 的传输中长时间无反馈；超时上限 10 分钟，失败会回退直连
 
 ## 玩家怎么用

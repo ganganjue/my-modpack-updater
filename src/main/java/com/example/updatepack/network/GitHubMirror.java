@@ -20,9 +20,8 @@ public record GitHubMirror(String id, String label, String prefix) {
 
     public static final List<GitHubMirror> DEFAULTS = List.of(
             DIRECT,
-            new GitHubMirror("ghfast", "ghfast.top", "https://ghfast.top/"),
             new GitHubMirror("ghproxy", "gh-proxy.com", "https://gh-proxy.com/"),
-            new GitHubMirror("gitmirror", "gitmirror", "https://hub.gitmirror.com/"));
+            new GitHubMirror("ghproxyorg", "gh-proxy.org", "https://gh-proxy.org/"));
 
     public boolean isDirect() {
         return this.prefix.isEmpty();

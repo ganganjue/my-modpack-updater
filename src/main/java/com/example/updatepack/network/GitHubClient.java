@@ -21,11 +21,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
@@ -76,8 +73,6 @@ public final class GitHubClient {
     /** A pack is a few megabytes on a possibly slow line; the API call above stays short. */
     private static final Duration ASSET_TIMEOUT = Duration.ofMinutes(10);
     private static final long PROGRESS_INTERVAL_NANOS = 200_000_000L;
-    /** Picking a mirror must never delay the transfer noticeably. */
-    private static final long MIRROR_PROBE_TIMEOUT_SECONDS = 6L;
 
     private static final Gson GSON = new Gson();
 
@@ -129,14 +124,14 @@ public final class GitHubClient {
     @Nullable
     private static PackIndex fetchBlocking(String owner, String repo, PackProgressListener listener)
             throws IOException, InterruptedException {
-        Asset asset = findLatestMrpackAsset(owner, repo);
+        Asset asset = findLatestMrpackAsset(owner, repo, true);
         if (asset == null) {
             LOGGER.warn("Latest release of {}/{} has no {} asset", owner, repo, MRPACK_SUFFIX);
             return null;
         }
         LOGGER.info("Downloading pack asset {} ({} bytes)", asset.name(), asset.size());
 
-        GitHubMirror mirror = chooseSource(asset.url());
+        GitHubMirror mirror = MirrorSelector.choose(asset.url());
         Path tempFile = Files.createTempFile("updatepack-", MRPACK_SUFFIX);
         boolean parsed = false;
         try {
@@ -169,35 +164,36 @@ public final class GitHubClient {
     }
 
     /**
-     * Picks the fastest reachable source for a release asset.
+     * Resolves the download URL of the newest release's {@code .mrpack} without fetching the file.
      *
-     * <p>The {@code .mrpack} is several megabytes; on networks where github.com is slow a proxy
-     * mirror makes the difference between a few seconds and a timeout. Only {@code github.com}
-     * URLs can be proxied, so anything else stays direct.</p>
+     * <p>{@link MirrorSelector} needs a real asset URL for its start-up speed probe, and probing the
+     * exact URL the download will use is what makes the measurement meaningful. Best effort: any
+     * failure just skips the early probe, and downloads measure on demand instead.</p>
+     *
+     * @return the asset URL, or {@code null} when the release or its asset cannot be resolved
      */
-    private static GitHubMirror chooseSource(String assetUrl) {
-        if (assetUrl == null || !assetUrl.startsWith("https://github.com/")) {
-            return GitHubMirror.DIRECT;
-        }
+    @Nullable
+    public static String latestPackAssetUrl(String owner, String repo) {
         try {
-            var results = MirrorProbe.probeAll(GitHubMirror.DEFAULTS, assetUrl)
-                    .get(MIRROR_PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            MirrorProbe.Result best = MirrorProbe.fastest(results);
-            if (best != null) {
-                LOGGER.info("Pack asset source: {} ({} ms)", best.mirror().label(), best.millis());
-                return best.mirror();
-            }
+            Asset asset = findLatestMrpackAsset(owner, repo, false);
+            return asset == null ? null : asset.url();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException | RuntimeException e) {
-            LOGGER.debug("Pack asset source probe failed; using the direct connection", e);
+            return null;
+        } catch (IOException | RuntimeException e) {
+            LOGGER.debug("Could not resolve the latest pack asset of {}/{}", owner, repo, e);
+            return null;
         }
-        return GitHubMirror.DIRECT;
     }
 
-    /** @return the first {@code *.mrpack} asset of the latest release, or {@code null}. */
+    /**
+     * @param announce whether to log the asset name; the start-up probe already logs the real
+     *                 download, so it stays quiet
+     * @return the first {@code *.mrpack} asset of the latest release, or {@code null}
+     */
     @Nullable
-    private static Asset findLatestMrpackAsset(String owner, String repo) throws IOException, InterruptedException {
+    private static Asset findLatestMrpackAsset(String owner, String repo, boolean announce)
+            throws IOException, InterruptedException {
         String endpoint = String.format(Locale.ROOT, LATEST_RELEASE_URL, owner, repo);
         HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
                 .timeout(REQUEST_TIMEOUT)
@@ -233,7 +229,9 @@ public final class GitHubClient {
             }
             String url = asString(asset.get("browser_download_url"));
             if (url != null) {
-                LOGGER.info("Using pack asset {}", name);
+                if (announce) {
+                    LOGGER.info("Using pack asset {}", name);
+                }
                 return new Asset(url, name, assetSize(asset));
             }
         }
