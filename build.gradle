@@ -26,8 +26,39 @@ sourceSets.main.resources {
     exclude("src/generated/**/.cache") // datagen cache files
 }
 
+// NeoForged publishes the same artifacts on its CDN, which is reachable from networks where
+// maven.neoforged.net is not. Mojang's libraries and Maven Central stay as they are.
 repositories {
-    // Add here additional repositories if required by some of the dependencies below.
+    maven {
+        name = 'Mojang Libraries'
+        url = uri('https://libraries.minecraft.net/')
+    }
+    maven {
+        name = 'NeoForged CDN'
+        url = uri('https://neoforged.forgecdn.net/releases')
+    }
+    maven {
+        name = 'NeoForged CDN Mojang Meta'
+        url = uri('https://neoforged.forgecdn.net/mojang-meta')
+    }
+    maven {
+        name = 'Aliyun Public'
+        url = uri('https://maven.aliyun.com/repository/public')
+    }
+    mavenCentral()
+}
+
+// The ModDevGradle plugin injects maven.neoforged.net itself (including into detached
+// configurations), so a repository list alone cannot avoid it. Rewriting the URL in place keeps
+// the plugin's repositories, their content filters and their ordering intact; the path is kept so
+// /releases and /mojang-meta both map onto the CDN.
+repositories.all { repo ->
+    if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+        String url = repo.url.toString()
+        if (url.contains('maven.neoforged.net')) {
+            repo.url = uri(url.replace('https://maven.neoforged.net/', 'https://neoforged.forgecdn.net/'))
+        }
+    }
 }
 
 base {

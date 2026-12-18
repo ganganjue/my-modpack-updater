@@ -15,9 +15,11 @@ java {
 }
 
 repositories {
+    // Same sources as the root project: the official CDN instead of maven.neoforged.net, which is
+    // unreachable on some networks.
     maven {
-        name = 'NeoForged'
-        url = uri('https://maven.neoforged.net/releases')
+        name = 'NeoForged CDN'
+        url = uri('https://neoforged.forgecdn.net/releases')
     }
     // FancyModLoader depends on com.mojang:logging, which only Mojang publishes.
     maven {
